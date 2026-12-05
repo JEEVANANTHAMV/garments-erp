@@ -552,6 +552,7 @@ export function FabricDetailPage() {
   const uoms = useLookup('uoms');
   const gsmList = useLookup('gsm');
   const diaList = useLookup('dias');
+  const yarns = useLookup('yarns');
 
   // Base Form State
   const [head, setHead] = useState<Record<string, any>>({
@@ -1202,6 +1203,18 @@ export function FabricDetailPage() {
                 { value: 1, label: 'Active (Available for BOM / PO / Cutting)' },
                 { value: 0, label: 'Inactive / Draft' },
               ]}
+            />
+          </div>
+
+          <div className="lg:col-span-2">
+            <label className="label">Yarn (for Knitting / BOM)</label>
+            <Select
+              value={head.yarn_id}
+              disabled={!editable}
+              onChange={(e) => setHead({ ...head, yarn_id: e.target.value ? Number(e.target.value) : '' })}
+              placeholder="— Select Yarn —"
+              options={toOptions(yarns.data)}
+              hint="Links this fabric to its raw yarn for CAD → BOM yarn calculation"
             />
           </div>
 
