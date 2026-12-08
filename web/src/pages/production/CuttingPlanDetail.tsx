@@ -250,10 +250,11 @@ export function CuttingPlanDetailPage() {
     setColourName(c.color_name);
     const fab = mainFabric(program, header.fabric_id);
     const { fabMarkers, kg, mtr } = fabricStats(program, fab, c);
+    const sameFabricPlanned = (c.plans || []).some((p: any) => fab?.fabric_id && Number(p.fabric_id) === Number(fab.fabric_id));
     const lines = (c.sizes || []).filter((x: any) => x.size_id).map((x: any) => ({
       size_id: x.size_id, size_code: x.size_code, sku_id: null,
       order_qty: n(x.order_qty),
-      planned_qty: Math.max(0, n(x.suggested_qty) - n(x.planned_other)),
+      planned_qty: sameFabricPlanned ? Math.max(0, n(x.suggested_qty) - n(x.planned_other)) : n(x.suggested_qty),
       actual_qty: 0,
     })).filter((x: any) => x.order_qty > 0 || x.planned_qty > 0);
     if (isNew && lines.length && lines.every((x: any) => x.planned_qty <= 0)) {
@@ -369,7 +370,39 @@ export function CuttingPlanDetailPage() {
                 <span id="cp-cad" className="rounded bg-indigo-50 px-2 py-1 font-semibold text-indigo-800">CAD {program.cad.req_no} · {program.cad.status} · rejection {program.cad.rejection_pct}% · efficiency {program.cad.marker_efficiency}%</span>
               ) : <span className="rounded bg-amber-50 px-2 py-1 font-semibold text-amber-800">No CAD for this job + style — sales order quantities only</span>}
               <span className="rounded bg-surface-header px-2 py-1">Order {fmtNumber(program.style?.order_qty)} PCS</span>
-              {fab && <span className="rounded bg-emerald-50 px-2 py-1 text-emerald-800">Fabric {fab.fabric_name || fab.fabric_type}{fab.gsm ? ` · ${fab.gsm} GSM` : ''}</span>}
+              {(program.fabrics || []).length > 0 && (
+                <div className="flex flex-wrap items-center gap-1.5" data-cp-fabric-pills>
+                  <span className="text-ink-secondary font-medium">Fabric:</span>
+                  {(program.fabrics || []).map((pf: any) => {
+                    const activeFab = Number(header.fabric_id || fab?.fabric_id) === Number(pf.fabric_id);
+                    return (
+                      <button
+                        key={pf.fabric_type}
+                        type="button"
+                        disabled={jobLocked || readOnly}
+                        onClick={() => {
+                          if (!pf.fabric_id) return;
+                          const { fabMarkers, kg, mtr } = fabricStats(program, pf, selectedColour);
+                          setHeader((p: any) => ({
+                            ...p,
+                            fabric_id: pf.fabric_id,
+                            marker_ref: fabMarkers.map((m: any) => m.marker_ref).join(', ').slice(0, 60) || p.marker_ref,
+                            fabric_req_kg: kg > 0 ? Math.round(kg * 1000) / 1000 : p.fabric_req_kg,
+                            fabric_req_mtr: mtr > 0 ? Math.round(mtr * 100) / 100 : p.fabric_req_mtr,
+                          }));
+                        }}
+                        className={`rounded px-2.5 py-1 font-medium transition border ${
+                          activeFab
+                            ? 'bg-emerald-600 text-white border-emerald-600 shadow-xs'
+                            : 'bg-white text-ink border-surface-border hover:border-emerald-400'
+                        }`}
+                      >
+                        {pf.fabric_name || pf.fabric_type}{pf.gsm ? ` · ${pf.gsm} GSM` : ''} ({(pf.markers || []).join(', ')})
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
               {(program.warnings || []).map((w: string) => <span key={w} className="rounded bg-amber-50 px-2 py-1 text-amber-800">{w}</span>)}
             </div>
 

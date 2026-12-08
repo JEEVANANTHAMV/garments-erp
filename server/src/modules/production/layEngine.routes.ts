@@ -84,6 +84,7 @@ async function findCad(cid: number, ioNos: (string | null | undefined)[], styleI
 interface CadMarkerRow {
   id: number; marker_ref: string; marker_name: string | null; fabric_type: string | null; gsm: number | null; uom: string;
   sizes: string[]; ratios: number[]; ppm: number; length_m: number | null; kg_per_ply: number | null; width_in: number | null;
+  fabric_allowance_pct: number | null; total_req_qty: number;
   colorways: { color_name: string; quantities: number[]; cut_quantities: number[] }[];
 }
 
@@ -101,6 +102,8 @@ async function cadMarkers(cadId: number): Promise<CadMarkerRow[]> {
       gsm: m.gsm != null ? num(m.gsm) : null, uom, sizes, ratios, ppm: Math.max(Number(m.no_of_pcs_lay) || 0, sumRatio),
       length_m: lengthM, kg_per_ply: uom === 'KG' && num(m.fabric_wt_per_lay_g) > 0 ? round(num(m.fabric_wt_per_lay_g) / 1000, 5) : null,
       width_in: num(m.table_width_in) > 0 ? num(m.table_width_in) : (num(m.width_mm) > 0 ? round(num(m.width_mm) / 25.4, 2) : null),
+      fabric_allowance_pct: m.fabric_allowance_pct != null ? num(m.fabric_allowance_pct) : null,
+      total_req_qty: num(m.total_req_qty),
       colorways: (Array.isArray(j.colorways) ? j.colorways : []).map((cw: any) => ({
         color_name: String(cw?.color_name ?? 'Solid'),
         quantities: sizes.map((_, i) => Number(cw?.quantities?.[i]) || 0),
@@ -248,10 +251,10 @@ layEngineRouter.get('/cutting-plans/job-program', VIEW, ah(async (req, res) => {
       WHERE cps.cutting_plan_id IN (${plans.map(() => '?').join(',')})`, plans.map((p) => p.id)) : [];
 
   const fpRows = cad ? await query<any>(
-    `SELECT fabric_type, color_name, SUM(grand_total_qty) AS grand_kg, SUM(net_qty) AS net_kg
+    `SELECT sheet_type, fabric_type, color_name, SUM(grand_total_qty) AS grand_kg, SUM(net_qty) AS net_kg
        FROM trx_cad_fabric_program
-      WHERE cad_req_id = ? AND sheet_type = 'FABRIC_PROGRAM'
-      GROUP BY fabric_type, color_name`,
+      WHERE cad_req_id = ? AND sheet_type IN ('FABRIC_PROGRAM', 'CUTTING_LAY')
+      GROUP BY sheet_type, fabric_type, color_name`,
     [cad.id]) : [];
 
   const fabricsSeen = new Map<string, any>();
@@ -259,11 +262,21 @@ layEngineRouter.get('/cutting-plans/job-program', VIEW, ah(async (req, res) => {
     const k = norm(m.fabric_type);
     if (!fabricsSeen.has(k)) {
       const f = await fabricByName(cid, m.fabric_type, soId, styleId);
+      const fabMarkers = markers.filter((x) => norm(x.fabric_type) === k);
+      const lossBase = fabMarkers.reduce((s, x) => s + (num(x.total_req_qty) || 0), 0);
+      const lossPct = fabMarkers.length
+        ? (lossBase > 0
+          ? fabMarkers.reduce((s, x) => s + (num(x.total_req_qty) || 0) * (num(x.fabric_allowance_pct ?? cad?.fabric_allowance_pct) || 0), 0) / lossBase
+          : fabMarkers.reduce((s, x) => s + (num(x.fabric_allowance_pct ?? cad?.fabric_allowance_pct) || 0), 0) / fabMarkers.length)
+        : (num(cad?.fabric_allowance_pct) || 0);
       const color_kg: Record<string, number> = {};
-      for (const fp of fpRows) {
-        if (norm(fp.fabric_type) === k && fp.color_name) {
-          color_kg[String(fp.color_name)] = Math.round(num(fp.grand_kg) * 1000) / 1000;
-        }
+      for (const fp of fpRows.filter((r) => r.sheet_type === 'FABRIC_PROGRAM' && norm(r.fabric_type) === k && r.color_name)) {
+        const cl = fpRows.find((r) => r.sheet_type === 'CUTTING_LAY' && norm(r.fabric_type) === k && norm(r.color_name) === norm(fp.color_name));
+        const fpKg = num(fp.grand_kg);
+        const clKg = cl ? num(cl.grand_kg) : 0;
+        // Use CUTTING_LAY when it already reflects the loss (< FABRIC_PROGRAM), else subtract marker fabric loss %
+        const cutKg = clKg > 0 && clKg < fpKg - 0.01 ? clKg : fpKg * (1 - lossPct / 100);
+        color_kg[String(fp.color_name)] = Math.round(cutKg * 1000) / 1000;
       }
       fabricsSeen.set(k, { fabric_type: m.fabric_type, fabric_id: f?.id ?? null, fabric_name: f?.fabric_name ?? null, gsm: m.gsm, markers: [] as string[], color_kg });
     }
@@ -291,7 +304,7 @@ layEngineRouter.get('/cutting-plans/job-program', VIEW, ah(async (req, res) => {
         cad_cut_qty: sizes.reduce((a, x) => a + x.cad_cut_qty, 0), suggested_qty: sizes.reduce((a, x) => a + x.suggested_qty, 0),
         planned_other: sizes.reduce((a, x) => a + x.planned_other, 0),
       },
-      plans: myPlans.map((p) => ({ id: p.id, plan_no: p.plan_no, status: p.status, fabric_name: p.fabric_name, planned_cut_qty: p.planned_cut_qty, actual_cut_qty: p.actual_cut_qty })),
+      plans: myPlans.map((p) => ({ id: p.id, plan_no: p.plan_no, status: p.status, fabric_id: p.fabric_id, fabric_name: p.fabric_name, planned_cut_qty: p.planned_cut_qty, actual_cut_qty: p.actual_cut_qty })),
       marker_plies: markers.map((m) => ({ marker_ref: m.marker_ref, plies: cadPliesForColour(m, c.color_name) })),
     };
   });
