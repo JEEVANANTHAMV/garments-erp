@@ -3,7 +3,7 @@ import { useEffect, useMemo, useState } from 'react';
 import { QuotationPicker, type QuoteValue } from '../../../components/ProcessPickers';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { ArrowLeft, Plus, ScanLine, Download, Save, CheckCircle2, Trash2, Ban, PackageCheck } from 'lucide-react';
+import { ArrowLeft, Plus, ScanLine, Download, Save, CheckCircle2, Trash2, Ban, PackageCheck, Split } from 'lucide-react';
 import { useAuth } from '../../../lib/auth';
 import { http } from '../../../lib/api';
 import { useLookup, toOptions } from '../../../hooks/useLookup';
@@ -331,7 +331,27 @@ function JobGroup({ g, editable, dyeing, set, remove }: { g: { io_no: string; ro
               </>
             : <span className="tabular-nums">{kg(r.weight_kg)}</span>}</td>
           <td className="px-2 py-1 text-right">{n(r.meters) ? n(r.meters).toFixed(2) : ''}</td>
-          <td className="px-2 py-1 text-right">{editable && <button className="p-1 text-ink-muted hover:text-red-600" onClick={() => remove(r.fabric_roll_id)}><Trash2 size={13} /></button>}</td>
+          <td className="px-2 py-1 text-right">{editable && (
+            <div className="inline-flex items-center gap-1">
+              {n(r.available_kg) > 0.001 && (
+                <button
+                  type="button"
+                  title="Split roll (cut partial KG to send on this DC; balance stays in store)"
+                  className="inline-flex items-center gap-0.5 rounded px-1.5 py-0.5 text-micro font-medium text-violet-700 hover:bg-violet-50"
+                  onClick={() => {
+                    const raw = window.prompt(`Split roll ${r.roll_no} (In store: ${kg(r.available_kg)} KG).\nEnter KG to cut & send on this DC:`, String(r.weight_kg < r.available_kg ? r.weight_kg : ''));
+                    if (raw === null) return;
+                    const v = Number(raw);
+                    if (!(v > 0 && v < n(r.available_kg))) return;
+                    set(r.fabric_roll_id, { weight_kg: Math.round(v * 1000) / 1000 });
+                  }}
+                >
+                  <Split size={12} /> Split
+                </button>
+              )}
+              <button type="button" title="Remove roll" className="p-1 text-ink-muted hover:text-red-600" onClick={() => remove(r.fabric_roll_id)}><Trash2 size={13} /></button>
+            </div>
+          )}</td>
         </tr>
       ))}
       {editable && dyeing && g.rows.length > 1 && (
