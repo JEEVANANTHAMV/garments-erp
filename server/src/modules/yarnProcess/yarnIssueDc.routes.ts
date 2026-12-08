@@ -314,7 +314,7 @@ yarnIssueDcRouter.get(`${BASE}/job-defaults/:programId`, requirePermission('PROD
     [cid, yarns.length ? yarns.map((y) => y.program_yarn_id) : [0]]);
   const soId = await resolveSoId(cid, job.so_id, job.io_no);
   const ids = new Set<number>([...yarns.map((y) => Number(y.yarn_id)), ...subs.map((x) => Number(x.substitute_yarn_id))]);
-  const lots = ids.size ? (await yarnJobLots(cid, { so_id: soId ?? 0, includeGeneral: true })).filter((l: any) => ids.has(Number(l.yarn_id))) : [];
+  const lots = ids.size ? (await yarnJobLots(cid, { so_id: soId ?? 0, includeGeneral: !soId })).filter((l: any) => ids.has(Number(l.yarn_id))) : [];
   const out = [];
   for (const y of yarns) {
     out.push({ ...y, pending_kg: r3(Math.max(0, n(y.planned_qty_kg) - n(y.issued_qty_kg))), yarn_description: await yarnDescription(Number(y.yarn_id), Number(y.program_yarn_id)),

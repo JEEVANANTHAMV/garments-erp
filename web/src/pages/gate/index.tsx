@@ -105,9 +105,9 @@ function DcScanBar({ mode, onLoad }: { mode: 'OUT' | 'IN'; onLoad: (values: Reco
       <div className="flex flex-wrap items-center gap-2">
         <ScanLine size={18} className="text-brand-600" />
         <span className="text-body font-semibold text-ink">{mode === 'OUT' ? 'Scan DC barcode → gate pass' : 'Scan our DC barcode (job-work return) → gate entry'}</span>
-        <input ref={ref} id={`dc-scan-${mode}`} className="input w-72 py-1.5 tabular-nums text-sm" placeholder="Scan or type DC no and press Enter" value={code} autoFocus
-          onChange={(e) => setCode(e.target.value)}
-          onPaste={(e) => { const t = e.clipboardData.getData('text').trim(); if (t) { e.preventDefault(); setCode(t); void scan(t); } }} onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); void scan(); } }} />
+        <input ref={ref} id={`dc-scan-${mode}`} className="input w-72 py-1.5 tabular-nums text-sm uppercase" placeholder="Scan or type DC no and press Enter" value={code} autoFocus
+          onChange={(e) => setCode(e.target.value.toUpperCase())}
+          onPaste={(e) => { const t = e.clipboardData.getData('text').trim().toUpperCase(); if (t) { e.preventDefault(); setCode(t); void scan(t); } }} onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); void scan(); } }} />
         <button type="button" className="btn-secondary text-xs" disabled={busy} onClick={() => void scan()}>{busy ? 'Looking up…' : 'Load DC'}</button>
         {err && <span className="text-xs text-red-600">{err}</span>}
       </div>
@@ -133,6 +133,7 @@ export function GateInwardsPage() {
     <>
     <DcScanBar mode="IN" onLoad={(values) => setNw({ key: Date.now(), values })} />
     <CrudPage
+      uppercase
       newWith={nw}
       path="gate-inwards"
       title="Inward Gate Entry"
@@ -273,6 +274,7 @@ export function GateOutwardsPage() {
     <>
     <DcScanBar mode="OUT" onLoad={(values) => setNw({ key: Date.now(), values })} />
     <CrudPage
+      uppercase
       newWith={nw}
       path="gate-outwards"
       title="Outward Gate Entry"

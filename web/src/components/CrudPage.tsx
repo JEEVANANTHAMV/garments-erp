@@ -44,6 +44,8 @@ export interface FormField {
   scan?: (code: string) => Promise<{ values: Record<string, unknown>; warning?: string }>;
   /** Custom control for the field (e.g. the visitor photo capture); gets the value and a setter. */
   render?: (value: unknown, onChange: (v: unknown) => void) => ReactNode;
+  /** Force typed / pasted text to uppercase. */
+  uppercase?: boolean;
 }
 
 /** A filter control rendered above the table. */
@@ -94,6 +96,8 @@ export interface CrudConfig<T> {
   modalSize?: 'sm' | 'md' | 'lg' | 'xl';
   /** Opens the "new" form pre-filled (e.g. from a scanned DC barcode); a new `key` opens it again. */
   newWith?: { key: number; values: Record<string, unknown> } | null;
+  /** Force all text/textarea/scan inputs on this page to uppercase (Caps Lock). */
+  uppercase?: boolean;
 }
 
 export function CrudPage<T extends { id: number }>(cfg: CrudConfig<T>) {
@@ -276,7 +280,7 @@ export function CrudPage<T extends { id: number }>(cfg: CrudConfig<T>) {
         <fieldset disabled={save.isPending} aria-busy={save.isPending} className="min-w-0">
           <FormSection cols={2}>
             {cfg.fields.map((f) => (
-              <FormControl key={f.name} field={f}
+              <FormControl key={f.name} field={cfg.uppercase && f.uppercase === undefined ? { ...f, uppercase: true } : f}
                 value={values[f.name]}
                 error={errors[f.name]}
                 onScanned={(vals, warning) => {
@@ -345,12 +349,12 @@ function ScanControl({ field, span, value, error, onChange, onScanned }: {
       setTimeout(() => box.current?.select(), 0);   // the next scan replaces this DC instead of appending to it
     }
   };
-  return <Input ref={box} className={span} label={field.label} error={error} required={field.required}
+  return <Input ref={box} className={`${span}${field.uppercase ? ' uppercase' : ''}`} label={field.label} error={error} required={field.required}
     hint={busy ? 'Looking up…' : field.hint} placeholder={field.placeholder} autoComplete="off"
     value={(value as string) ?? ''}
-    onChange={(e) => { setTyped(true); onChange(e.target.value === '' ? null : e.target.value); }}
+    onChange={(e) => { setTyped(true); const v = e.target.value; onChange(v === '' ? null : (field.uppercase ? v.toUpperCase() : v)); }}
     onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); void run(e.currentTarget.value); } }}
-    onPaste={(e) => { const t = e.clipboardData.getData('text'); if (t.trim()) { e.preventDefault(); onChange(t.trim()); void run(t); } }}
+    onPaste={(e) => { const raw = e.clipboardData.getData('text'); const t = field.uppercase ? raw.toUpperCase() : raw; if (t.trim()) { e.preventDefault(); onChange(t.trim()); void run(t); } }}
     onFocus={(e) => e.currentTarget.select()}
     // a click on a looked-up DC keeps it selected (mouse-up would collapse it), so a paste / scan replaces it
     onMouseUp={(e) => { if (!typed && e.currentTarget.value) { e.preventDefault(); e.currentTarget.select(); } }}
@@ -394,9 +398,9 @@ function FormControl({ field, value, error, onChange, onScanned }: {
   }
 
   if (field.type === 'textarea') {
-    return <Textarea className={span} label={field.label} error={error} required={field.required}
+    return <Textarea className={`${span}${field.uppercase ? ' uppercase' : ''}`} label={field.label} error={error} required={field.required}
       hint={field.hint} placeholder={field.placeholder}
-      value={(value as string) ?? ''} onChange={(e) => onChange(e.target.value)} />;
+      value={(value as string) ?? ''} onChange={(e) => onChange(field.uppercase ? e.target.value.toUpperCase() : e.target.value)} />;
   }
 
   if (field.type === 'select' || options) {
@@ -410,12 +414,13 @@ function FormControl({ field, value, error, onChange, onScanned }: {
       }} />;
   }
 
-  return <Input className={span} label={field.label} error={error} required={field.required}
+  const isText = !field.type || field.type === 'text';
+  return <Input className={`${span}${isText && field.uppercase ? ' uppercase' : ''}`} label={field.label} error={error} required={field.required}
     hint={field.hint} placeholder={field.placeholder} disabled={field.readOnly} readOnly={field.readOnly}
     type={field.type === 'color' ? 'color' : field.type ?? 'text'}
     step={field.step ?? (field.type === 'number' ? 'any' : undefined)}
     value={(value as string) ?? ''}
-    onChange={(e) => onChange(e.target.value === '' ? null : e.target.value)} />;
+    onChange={(e) => { const v = e.target.value; onChange(v === '' ? null : (isText && field.uppercase ? v.toUpperCase() : v)); }} />;
 }
 
 function FilterControl({ def, value, onChange }: {
