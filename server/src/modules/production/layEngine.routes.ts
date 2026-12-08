@@ -247,12 +247,25 @@ layEngineRouter.get('/cutting-plans/job-program', VIEW, ah(async (req, res) => {
     `SELECT cps.cutting_plan_id, sz.size_code, cps.planned_qty, cps.actual_qty FROM trx_cutting_plan_size cps JOIN mst_size sz ON sz.id = cps.size_id
       WHERE cps.cutting_plan_id IN (${plans.map(() => '?').join(',')})`, plans.map((p) => p.id)) : [];
 
+  const fpRows = cad ? await query<any>(
+    `SELECT fabric_type, color_name, SUM(grand_total_qty) AS grand_kg, SUM(net_qty) AS net_kg
+       FROM trx_cad_fabric_program
+      WHERE cad_req_id = ? AND sheet_type = 'FABRIC_PROGRAM'
+      GROUP BY fabric_type, color_name`,
+    [cad.id]) : [];
+
   const fabricsSeen = new Map<string, any>();
   for (const m of markers) {
     const k = norm(m.fabric_type);
     if (!fabricsSeen.has(k)) {
       const f = await fabricByName(cid, m.fabric_type, soId, styleId);
-      fabricsSeen.set(k, { fabric_type: m.fabric_type, fabric_id: f?.id ?? null, fabric_name: f?.fabric_name ?? null, gsm: m.gsm, markers: [] as string[] });
+      const color_kg: Record<string, number> = {};
+      for (const fp of fpRows) {
+        if (norm(fp.fabric_type) === k && fp.color_name) {
+          color_kg[String(fp.color_name)] = Math.round(num(fp.grand_kg) * 1000) / 1000;
+        }
+      }
+      fabricsSeen.set(k, { fabric_type: m.fabric_type, fabric_id: f?.id ?? null, fabric_name: f?.fabric_name ?? null, gsm: m.gsm, markers: [] as string[], color_kg });
     }
     fabricsSeen.get(k).markers.push(m.marker_ref);
   }

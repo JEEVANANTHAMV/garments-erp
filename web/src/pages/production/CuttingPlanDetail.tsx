@@ -223,23 +223,33 @@ export function CuttingPlanDetailPage() {
     if (header.so_id && styleId) await loadProgram(Number(header.so_id), styleId);
   };
 
-  /** The fabric of the markers the colour is cut from: the first marker's fabric (body), mapped to the fabric master. */
-  const mainFabric = (prog: any) => (prog?.fabrics || []).find((f: any) => f.fabric_id) ?? null;
+  /** The fabric of the markers the colour is cut from: keeps the user's selected program fabric if valid, else first marker fabric. */
+  const mainFabric = (prog: any, preferredId?: number | null) =>
+    (preferredId ? (prog?.fabrics || []).find((f: any) => Number(f.fabric_id) === Number(preferredId)) : null)
+    ?? (prog?.fabrics || []).find((f: any) => f.fabric_id)
+    ?? null;
+
+  const fabricStats = (prog: any, fab: any, c: any) => {
+    const fabMarkers: any[] = (prog?.markers || []).filter((m: any) => !fab || (fab.markers || []).includes(m.marker_ref));
+    const fpKg = c?.color_name && fab?.color_kg ? Number(fab.color_kg[c.color_name] ?? Object.entries(fab.color_kg).find(([k]) => k.toUpperCase() === String(c.color_name).toUpperCase())?.[1] ?? 0) : 0;
+    const plyKg = fabMarkers.reduce((a: number, m: any) => {
+      const pl = (c?.marker_plies || []).find((x: any) => x.marker_ref === m.marker_ref)?.plies;
+      return a + (pl && m.kg_per_ply ? pl * m.kg_per_ply : 0);
+    }, 0);
+    const kg = fpKg > 0 ? fpKg : plyKg;
+    const mtr = fabMarkers.reduce((a: number, m: any) => {
+      const pl = (c?.marker_plies || []).find((x: any) => x.marker_ref === m.marker_ref)?.plies;
+      return a + (pl && m.length_m ? pl * m.length_m : 0);
+    }, 0);
+    return { fabMarkers, kg, mtr };
+  };
 
   /** Choosing a colour fills the cut plan from the program: sizes (CAD cut qty, else SO qty + excess), fabric, CAD, KG. */
   const applyColour = (c: any) => {
     if (!program) return;
     setColourName(c.color_name);
-    const fab = mainFabric(program);
-    const fabMarkers: any[] = (program.markers || []).filter((m: any) => !fab || (fab.markers || []).includes(m.marker_ref));
-    const kg = fabMarkers.reduce((a: number, m: any) => {
-      const pl = (c.marker_plies || []).find((x: any) => x.marker_ref === m.marker_ref)?.plies;
-      return a + (pl && m.kg_per_ply ? pl * m.kg_per_ply : 0);
-    }, 0);
-    const mtr = fabMarkers.reduce((a: number, m: any) => {
-      const pl = (c.marker_plies || []).find((x: any) => x.marker_ref === m.marker_ref)?.plies;
-      return a + (pl && m.length_m ? pl * m.length_m : 0);
-    }, 0);
+    const fab = mainFabric(program, header.fabric_id);
+    const { fabMarkers, kg, mtr } = fabricStats(program, fab, c);
     const lines = (c.sizes || []).filter((x: any) => x.size_id).map((x: any) => ({
       size_id: x.size_id, size_code: x.size_code, sku_id: null,
       order_qty: n(x.order_qty),
@@ -509,9 +519,24 @@ export function CuttingPlanDetailPage() {
             onChange={e => setField('color_id', e.target.value ? Number(e.target.value) : null)}
             options={[{ value: '', label: '— Colour —' }, ...colors.map((s: any) => ({ value: s.id, label: s.label || s.code }))]} />
           <Select label="Fabric" value={header.fabric_id || ''} id="cp-fabric" disabled={jobLocked}
-            onChange={e => setField('fabric_id', e.target.value ? Number(e.target.value) : null)}
+            onChange={e => {
+              const fid = e.target.value ? Number(e.target.value) : null;
+              const progFab = fid && program ? (program.fabrics || []).find((f: any) => Number(f.fabric_id) === fid) : null;
+              if (progFab && selectedColour) {
+                const { fabMarkers, kg, mtr } = fabricStats(program, progFab, selectedColour);
+                setHeader((p: any) => ({
+                  ...p,
+                  fabric_id: fid,
+                  marker_ref: fabMarkers.map((m: any) => m.marker_ref).join(', ').slice(0, 60) || p.marker_ref,
+                  fabric_req_kg: kg > 0 ? Math.round(kg * 1000) / 1000 : p.fabric_req_kg,
+                  fabric_req_mtr: mtr > 0 ? Math.round(mtr * 100) / 100 : p.fabric_req_mtr,
+                }));
+              } else {
+                setField('fabric_id', fid);
+              }
+            }}
             options={[{ value: '', label: '— Select —' }, ...fabrics.map((s: any) => ({ value: s.id, label: s.label || s.code }))]} />
-          <Input label="Fabric Req (KG)" type="number" value={header.fabric_req_kg} onChange={e => setField('fabric_req_kg', e.target.value)} hint={program?.cad ? 'CAD plies × KG per ply' : undefined} />
+          <Input label="Fabric Req (KG)" type="number" value={header.fabric_req_kg} onChange={e => setField('fabric_req_kg', e.target.value)} hint={program?.cad ? 'CAD fabric program / marker KG' : undefined} />
           <Input label="Fabric Req (MTR)" type="number" value={header.fabric_req_mtr} onChange={e => setField('fabric_req_mtr', e.target.value)} />
           <Input label="Order Qty (PCS)" type="number" value={header.order_qty} onChange={e => setField('order_qty', Number(e.target.value))} />
           <Input label="Planned Cut Qty (PCS)" type="number" value={header.planned_cut_qty} onChange={e => setField('planned_cut_qty', Number(e.target.value))} id="cp-planned-qty" />
