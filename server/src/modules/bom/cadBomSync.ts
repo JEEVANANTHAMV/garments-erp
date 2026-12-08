@@ -19,6 +19,7 @@ const norm = (s: unknown) => String(s ?? '').replace(/\s+/g, ' ').trim().toUpper
 export interface CadBomLine {
   material_type: 'FABRIC' | 'YARN';
   fabric_id: number | null; yarn_id: number | null;
+  default_yarn_id?: number | null;
   name: string; dia: string | null; gsm: number | null;
   /** KG (knits, yarn) or MTR (woven / foam) — total_kg is in this unit */
   uom: 'KG' | 'MTR';
@@ -37,7 +38,12 @@ const run = <T,>(db: Db, sql: string, p: unknown[]) => (db.tx ? txQuery<T>(db.tx
 /** The fabric master row for a CAD fabric name (+ GSM: "Single Jersey" 160 → "Single Jersey 160 GSM"). */
 async function matchFabric(db: Db, cid: number, name: string, gsm: number | null) {
   const want = [norm(name), ...(gsm ? [norm(`${name} ${gsm} GSM`), norm(`${name} ${gsm}GSM`)] : [])];
-  const rows = await run<any>(db, `SELECT id, fabric_name, fabric_code, yarn_id FROM mst_fabric WHERE company_id = ? AND is_active = 1 AND COALESCE(is_deleted, 0) = 0`, [cid]);
+  const rows = await run<any>(db,
+    `SELECT f.id, f.fabric_name, f.fabric_code, COALESCE(f.yarn_id, fb.yarn_id) AS yarn_id
+       FROM mst_fabric f
+       LEFT JOIN mst_fabric_base fb ON fb.id = f.fabric_base_id
+      WHERE f.company_id = ? AND f.is_active = 1 AND COALESCE(f.is_deleted, 0) = 0`,
+    [cid]);
   for (const w of want) {
     const hit = rows.find((r) => norm(r.fabric_name) === w || norm(r.fabric_code) === w);
     if (hit) return hit;
@@ -46,7 +52,13 @@ async function matchFabric(db: Db, cid: number, name: string, gsm: number | null
 }
 
 /** BOM lines of a CAD requirement (approved or not) for its job. `yarnFallback`: yarn for fabrics whose master has none. */
-export async function cadBomPreview(db: Db, cid: number, cadReqId: number, yarnFallback: number | null = null): Promise<CadBomPreview> {
+export async function cadBomPreview(
+  db: Db,
+  cid: number,
+  cadReqId: number,
+  yarnFallback: number | null = null,
+  opts?: { sourcingMode?: SourcingMode; yarnOverrides?: Record<number, number> },
+): Promise<CadBomPreview> {
   const cr = (await run<any>(db, `SELECT id, req_no, cad_version, internal_ir_no, style_id, order_qty, data_json FROM trx_cad_requirement WHERE id = ? AND company_id = ?`, [cadReqId, cid]))[0];
   if (!cr) throw new Error('CAD requirement not found');
   let dj: any = cr.data_json;
@@ -100,28 +112,39 @@ export async function cadBomPreview(db: Db, cid: number, cadReqId: number, yarnF
 
   const lines: CadBomLine[] = [];
   const yarnKg = new Map<number, { kg: number; names: string[] }>();
+  const missingYarnFabs = new Set<number>();
+  const sourcingMode = opts?.sourcingMode;
+  const yarnOverrides = opts?.yarnOverrides ?? {};
   for (const g of groups.values()) {
     const fab = await matchFabric(db, cid, g.name, g.gsm);
     const label = `${g.name}${g.gsm ? ` ${g.gsm} GSM` : ''}${g.dia ? ` ${g.dia}"` : ''}`;
     if (!fab) { problems.push(`Fabric "${label}" is not in the fabric master — add it (or name it as in the master) and sync again`); continue; }
     const kg = r3(g.kg);
+    const defaultYid = Number(fab.yarn_id) || yarnFallback || null;
+    const overrideYid = Number(yarnOverrides[Number(fab.id)]) || null;
+    const yid = overrideYid || defaultYid;
     // one line per colour when every colour of this fabric is a colour of the job (else one line for all colours)
     const cols = [...g.colours.entries()].map(([name, ckg]) => ({ name, kg: r3(ckg), jc: name ? jobColour(name) : null }));
     if (planCut > 0 && cols.length && cols.every((c) => c.jc)) {
       for (const c of cols) {
         const cpc = Number(c.jc!.pc);
-        lines.push({ material_type: 'FABRIC', fabric_id: Number(fab.id), yarn_id: null, name: fab.fabric_name, dia: g.dia, gsm: g.gsm, uom: g.uom,
+        lines.push({ material_type: 'FABRIC', fabric_id: Number(fab.id), yarn_id: null, default_yarn_id: yid, name: fab.fabric_name, dia: g.dia, gsm: g.gsm, uom: g.uom,
           color_id: Number(c.jc!.color_id), color_name: c.jc!.color_name, total_kg: c.kg, consumption: r5(c.kg / cpc),
           remarks: `CAD ${cr.req_no} ${cr.cad_version}: ${c.jc!.color_name} ${c.kg} ${g.uom} (${g.what}) ÷ ${cpc} plan-cut pcs of the colour` });
       }
     } else {
-      lines.push({ material_type: 'FABRIC', fabric_id: Number(fab.id), yarn_id: null, name: fab.fabric_name, dia: g.dia, gsm: g.gsm, uom: g.uom,
+      lines.push({ material_type: 'FABRIC', fabric_id: Number(fab.id), yarn_id: null, default_yarn_id: yid, name: fab.fabric_name, dia: g.dia, gsm: g.gsm, uom: g.uom,
         color_id: null, color_name: null, total_kg: kg, consumption: pcs > 0 ? r5(kg / pcs) : 0,
         remarks: `CAD ${cr.req_no} ${cr.cad_version}: ${kg} ${g.uom} (${g.what}) ÷ ${pcs} ${pcsSource}` });
     }
-    if (g.uom === 'MTR') continue;   // woven fabric is bought, not knitted from yarn
-    const yid = Number(fab.yarn_id) || yarnFallback;
-    if (!yid) { problems.push(`Fabric "${fab.fabric_name}" has no yarn in the fabric master — set it to get the yarn requirement`); continue; }
+    if (g.uom === 'MTR' || sourcingMode === 'FABRIC_PURCHASE') continue;   // woven / direct-bought fabric needs no yarn
+    if (!yid) {
+      if (!missingYarnFabs.has(Number(fab.id))) {
+        missingYarnFabs.add(Number(fab.id));
+        problems.push(`Fabric "${fab.fabric_name}" has no yarn selected — pick its yarn for this job`);
+      }
+      continue;
+    }
     const y = yarnKg.get(yid) ?? { kg: 0, names: [] };
     y.kg += kg; y.names.push(fab.fabric_name); yarnKg.set(yid, y);
   }

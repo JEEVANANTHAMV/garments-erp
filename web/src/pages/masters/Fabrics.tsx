@@ -620,7 +620,7 @@ export function FabricDetailPage() {
     queryKey: ['fabric-variants-by-base', id],
     queryFn: async () => {
       const res = await http.get<any>(`/fabrics?fabric_base_id=${id}&pageSize=100`);
-      return res.data?.items || [];
+      return Array.isArray(res.data) ? res.data : (res.data?.items || res.data?.rows || []);
     },
     enabled: !isNew,
   });

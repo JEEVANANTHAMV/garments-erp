@@ -616,6 +616,7 @@ export function BomDetailPage() {
   const [syncingCad, setSyncingCad] = useState(false);
   const [cadModalOpen, setCadModalOpen] = useState(false);
   const [cadSourcingPlan, setCadSourcingPlan] = useState<'YARN_PURCHASE' | 'FABRIC_PURCHASE' | 'BOTH'>('YARN_PURCHASE');
+  const [cadYarnOverrides, setCadYarnOverrides] = useState<Record<number, number | ''>>({});
   const [activeTab, setActiveTab] = useState<'ALL' | 'FABRIC' | 'YARN' | 'TRIM' | 'ACCESSORY' | 'PACKING' | 'GENERAL'>('ALL');
   const [explodeQty, setExplodeQty] = useState(1);
   const [matrixModal, setMatrixModal] = useState<{
@@ -769,30 +770,92 @@ export function BomDetailPage() {
       toast('No approved CAD consumption found for this style', 'warning');
       return;
     }
+    setCadYarnOverrides({});
     setCadModalOpen(true);
+  };
+
+  const buildEffectiveCad = () => {
+    const pv = latestCad?.bom_preview;
+    if (!pv) return null;
+    const fabTotals = new Map<number, { fabric_id: number; name: string; default_yarn_id: number | null; total_kg: number }>();
+    for (const l of pv.lines ?? []) {
+      if (l.material_type !== 'FABRIC' || l.uom !== 'KG' || !l.fabric_id) continue;
+      const fid = Number(l.fabric_id);
+      const cur = fabTotals.get(fid) ?? { fabric_id: fid, name: l.name, default_yarn_id: l.default_yarn_id ? Number(l.default_yarn_id) : null, total_kg: 0 };
+      cur.total_kg = Math.round((cur.total_kg + Number(l.total_kg || 0)) * 1000) / 1000;
+      fabTotals.set(fid, cur);
+    }
+    const fabGroups = Array.from(fabTotals.values());
+    const fabricLines = (pv.lines ?? []).filter((l: any) => l.material_type === 'FABRIC');
+    const collarLines = (pv.lines ?? []).filter((l: any) => l.material_type === 'YARN' && String(l.name || '').includes('collar / cuff'));
+    const yarnMap = new Map<number, number>();
+    const missingYarns: string[] = [];
+    if (cadSourcingPlan !== 'FABRIC_PURCHASE') {
+      for (const f of fabGroups) {
+        const yid = Number(cadYarnOverrides[f.fabric_id]) || Number(f.default_yarn_id) || 0;
+        if (!yid) {
+          missingYarns.push(`Select a yarn for "${f.name}" above (or choose Direct Fabric Purchase)`);
+        } else {
+          yarnMap.set(yid, (yarnMap.get(yid) ?? 0) + f.total_kg);
+        }
+      }
+    }
+    const yarnLines: any[] = [];
+    if (cadSourcingPlan !== 'FABRIC_PURCHASE') {
+      for (const [yid, fabKg] of yarnMap.entries()) {
+        const kg = Math.round(fabKg * 1.05 * 1000) / 1000;
+        const yObj = (yarns.data ?? []).find((y: any) => Number(y.id) === yid) as any;
+        yarnLines.push({
+          material_type: 'YARN',
+          fabric_id: null,
+          yarn_id: yid,
+          name: yObj?.label || `Yarn #${yid}`,
+          dia: null,
+          gsm: null,
+          uom: 'KG',
+          color_id: null,
+          color_name: null,
+          total_kg: kg,
+          consumption: pv.plan_cut_pcs > 0 ? Math.round((kg / pv.plan_cut_pcs) * 100000) / 100000 : 0,
+          remarks: `CAD ${pv.req_no} ${pv.cad_version}: ${Math.round(fabKg * 1000) / 1000} KG fabric + 5% knitting loss = ${kg} KG ÷ ${pv.plan_cut_pcs} ${pv.pcs_source}`,
+        });
+      }
+      yarnLines.push(...collarLines);
+    }
+    const baseProblems = (pv.problems ?? []).filter((x: string) => !x.includes('has no yarn'));
+    const problems = [...baseProblems, ...missingYarns];
+    const yarn_kg = Math.round(yarnLines.reduce((a, l) => a + Number(l.total_kg || 0), 0) * 1000) / 1000;
+    return { pv, fabGroups, lines: [...fabricLines, ...yarnLines], problems, yarn_kg };
   };
 
   const executeCadSync = async () => {
     setSyncingCad(true);
     try {
+      const eff = buildEffectiveCad();
+      const yarnOverrides: Record<number, number> = {};
+      for (const [k, v] of Object.entries(cadYarnOverrides)) {
+        if (Number(k) > 0 && Number(v) > 0) yarnOverrides[Number(k)] = Number(v);
+      }
       if (!isNew && id) {
-        // Backend auto-sync route with sourcing mode
-        const res = await http.post<{ message: string; data?: any }>(`/boms/${id}/sync-cad`, { sourcing_mode: cadSourcingPlan });
+        // Backend auto-sync route with sourcing mode & per-job yarn overrides
+        const res = await http.post<{ message: string; data?: any }>(`/boms/${id}/sync-cad`, {
+          sourcing_mode: cadSourcingPlan,
+          yarn_overrides: yarnOverrides,
+        });
         toast((res as any)?.message || (res as any)?.data?.message || 'CAD Auto-Consumption synced successfully!', 'success');
         void qc.invalidateQueries({ queryKey: ['boms', 'item', id] });
         void refetchCad();
       } else {
         // In-memory sync for new BOM — the same lines the server writes (one per CAD fabric + yarn, CAD kg ÷ plan-cut pcs)
-        const pv = latestCad?.bom_preview;
-        if (!pv?.lines?.length) { toast('The CAD has no fabric to bring over', 'warning'); return; }
-        if (pv.problems?.length) { toast(pv.problems.join('; '), 'error'); return; }
+        if (!eff?.lines?.length) { toast('The CAD has no fabric to bring over', 'warning'); return; }
+        if (eff.problems?.length) { toast(eff.problems.join('; '), 'error'); return; }
         const kgUom = (uoms.data ?? []).find((u: any) => u.code === 'KG')?.id || 5;
         const mtrUom = (uoms.data ?? []).find((u: any) => ['MTR', 'MTRS'].includes(String(u.code)))?.id || kgUom;
         // Keep non-fabric/yarn lines (Trims) and fabric / yarn lines added by hand
         // (blank starter rows with no material are dropped)
         const otherLines = lines.filter((l) => (!['FABRIC', 'YARN'].includes(l.material_type) || !String(l.remarks || '').startsWith('CAD'))
           && (l.fabric_id || l.yarn_id || l.trim_id || l.item_description || yarnBaseOf(l)));
-        const newLines: BomLine[] = pv.lines
+        const newLines: BomLine[] = eff.lines
           .filter((l: any) => l.material_type === 'FABRIC' || cadSourcingPlan !== 'FABRIC_PURCHASE')
           .map((l: any) => ({
             _key: `b${++seq}`,
@@ -1721,11 +1784,44 @@ export function BomDetailPage() {
             </label>
           </div>
           {/* What the sync writes: one line per CAD fabric (+ yarn), CAD kg ÷ the job's plan-cut pcs, no extra wastage */}
-          {latestCad?.bom_preview && (() => {
-            const pv = latestCad.bom_preview;
-            const shown = pv.lines.filter((l: any) => l.material_type === 'FABRIC' || cadSourcingPlan !== 'FABRIC_PURCHASE');
+          {(() => {
+            const eff = buildEffectiveCad();
+            if (!eff) return null;
+            const { pv, fabGroups, lines: shown, problems, yarn_kg } = eff;
             return (
               <div className="mt-4 rounded-lg border border-surface-border p-3 text-xs" data-cad-preview>
+                {cadSourcingPlan !== 'FABRIC_PURCHASE' && fabGroups.length > 0 && (
+                  <div className="mb-3 rounded-lg border border-indigo-200 bg-indigo-50/40 p-2.5 space-y-2" data-cad-yarn-mapping>
+                    <div className="font-semibold text-indigo-950">
+                      Job-wise Yarn Mapping (choose or override yarn per fabric for this job)
+                    </div>
+                    {fabGroups.map((f) => {
+                      const val = cadYarnOverrides[f.fabric_id] ?? f.default_yarn_id ?? '';
+                      return (
+                        <div key={f.fabric_id} className="grid grid-cols-1 sm:grid-cols-12 items-center gap-2">
+                          <div className="sm:col-span-6 text-ink font-medium truncate" title={f.name}>
+                            {f.name} <span className="text-ink-secondary">({fmtDecimal(f.total_kg, 2)} KG)</span>
+                          </div>
+                          <div className="sm:col-span-6">
+                            <select
+                              className="input h-8 py-1 text-xs w-full"
+                              value={val}
+                              onChange={(e) => setCadYarnOverrides((prev) => ({
+                                ...prev,
+                                [f.fabric_id]: e.target.value ? Number(e.target.value) : '',
+                              }))}
+                            >
+                              <option value="">— Select Yarn for this Job —</option>
+                              {(yarns.data ?? []).map((y: any) => (
+                                <option key={y.id} value={y.id}>{y.label}{y.code ? ` (${y.code})` : ''}</option>
+                              ))}
+                            </select>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
                 <div className="mb-2 font-semibold text-ink">
                   From {pv.req_no} {pv.cad_version} — for {fmtNumber(pv.plan_cut_pcs)} pcs ({pv.pcs_source})
                 </div>
@@ -1744,15 +1840,15 @@ export function BomDetailPage() {
                     <tr className="border-t border-surface-input font-semibold">
                       <td className="py-1">Total fabric{cadSourcingPlan !== 'FABRIC_PURCHASE' ? ' / yarn' : ''}</td>
                       <td className="py-1 text-right tabular-nums" data-cad-preview-total>
-                        {fmtDecimal(pv.fabric_kg, 2)} KG{pv.fabric_mtr ? ` + ${fmtDecimal(pv.fabric_mtr, 2)} MTR` : ''}{cadSourcingPlan !== 'FABRIC_PURCHASE' ? ` / ${fmtDecimal(pv.yarn_kg, 2)} KG` : ''}
+                        {fmtDecimal(pv.fabric_kg, 2)} KG{pv.fabric_mtr ? ` + ${fmtDecimal(pv.fabric_mtr, 2)} MTR` : ''}{cadSourcingPlan !== 'FABRIC_PURCHASE' ? ` / ${fmtDecimal(yarn_kg, 2)} KG` : ''}
                       </td>
                       <td />
                     </tr>
                   </tfoot>
                 </table>
                 <p className="mt-2 text-ink-secondary">No wastage is added — the CAD total already has the cut excess, buffer and samples. Lines you added by hand are kept.</p>
-                {pv.problems.length > 0 && (
-                  <ul className="mt-2 list-disc pl-4 text-red-600" data-cad-problems>{pv.problems.map((x: string) => <li key={x}>{x}</li>)}</ul>
+                {problems.length > 0 && (
+                  <ul className="mt-2 list-disc pl-4 text-red-600" data-cad-problems>{problems.map((x: string) => <li key={x}>{x}</li>)}</ul>
                 )}
               </div>
             );

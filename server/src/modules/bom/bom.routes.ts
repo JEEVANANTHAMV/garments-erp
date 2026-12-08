@@ -857,8 +857,15 @@ bomRouter.post('/:id/sync-cad', requirePermission('BOM.UPDATE'), ah(async (req, 
   if (!bom) throw NotFound('BOM not found');
   const cad = await latestCadOfStyle(cid, bom.style_id);
   if (!cad) throw BadRequest('No CAD Requirement found for this Style. Please create CAD requirement first.');
+  const rawOverrides = req.body?.yarn_overrides && typeof req.body.yarn_overrides === 'object' ? req.body.yarn_overrides : {};
+  const yarnOverrides: Record<number, number> = {};
+  for (const [k, v] of Object.entries(rawOverrides)) {
+    const fid = Number(k);
+    const yid = Number(v);
+    if (fid > 0 && yid > 0) yarnOverrides[fid] = yid;
+  }
   // one line per CAD fabric (+ yarn): the job requirement then equals the CAD's kg exactly — nothing is half-synced
-  const preview = await cadBomPreview({}, cid, Number(cad.id), await bomCadYarn({}, id));
+  const preview = await cadBomPreview({}, cid, Number(cad.id), await bomCadYarn({}, id), { sourcingMode, yarnOverrides });
   if (preview.problems.length) throw BadRequest(`${cad.req_no} ${cad.cad_version} cannot be synced yet: ${preview.problems.join('; ')}`);
   const written = await transaction((tx) => applyCadToBom(tx, id, preview, sourcingMode));
   await audit(req, 'trx_bom', id, 'UPDATE', undefined, { cad_sync: `${cad.req_no} ${cad.cad_version}`, sourcing_mode: sourcingMode, plan_cut_pcs: preview.plan_cut_pcs,
