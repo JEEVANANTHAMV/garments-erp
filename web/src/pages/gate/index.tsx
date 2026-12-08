@@ -6,7 +6,15 @@ import { EwayBillButton } from '../../components/EwayBillButton';
 import { useAuth } from '../../lib/auth';
 import { Badge, ImageThumbnail } from '../../components/ui';
 import { http, ApiError } from '../../lib/api';
-import { fmtDecimal, fmtDate, humanize } from '../../lib/format';
+import { fmtDecimal, humanize, toDateInput } from '../../lib/format';
+
+/** Format date as dd/mm/yyyy for Security Gate screens. */
+const fmtDmy = (v: unknown): string => {
+  const iso = toDateInput(v);
+  if (!iso) return '—';
+  const [y, m, d] = iso.split('-');
+  return y && m && d ? `${d}/${m}/${y}` : String(v);
+};
 
 /** Local system date (YYYY-MM-DD) and time (HH:MM) for gate entries. */
 const nowStamp = () => {
@@ -113,10 +121,10 @@ function DcScanBar({ mode, onLoad }: { mode: 'OUT' | 'IN'; onLoad: (values: Reco
       </div>
       {dc && (
         <div className="mt-2 flex flex-wrap items-center gap-x-4 gap-y-1 rounded-lg border border-surface-border bg-surface-muted px-3 py-2 text-xs">
-          <span className="tabular-nums font-bold text-brand-700">{dc.dc_no}</span><span>{dc.dc_label}</span><span>{fmtDate(dc.dc_date)}</span>
+          <span className="tabular-nums font-bold text-brand-700">{dc.dc_no}</span><span>{dc.dc_label}</span><span>{fmtDmy(dc.dc_date)}</span>
           <span className="font-semibold">{dc.party_name ?? '—'}</span><span>{fmtDecimal(dc.qty, 3)} {dc.uom_code}{dc.packages ? ` · ${dc.packages} pkgs` : ''}</span>
           {dc.jobs && <span>Jobs: {dc.jobs}</span>}<span>Status: {humanize(dc.status)}</span>
-          {dc.gate_passes?.length > 0 && <span>Gate out: {dc.gate_passes.map((p: any) => `${p.pass_no} (${fmtDate(p.pass_date)} ${p.pass_time ?? ''})`).join(', ')}</span>}
+          {dc.gate_passes?.length > 0 && <span>Gate out: {dc.gate_passes.map((p: any) => `${p.pass_no} (${fmtDmy(p.pass_date)} ${p.pass_time ?? ''})`).join(', ')}</span>}
           {dc.gate_inwards?.length > 0 && <span>Gate in: {dc.gate_inwards.map((p: any) => p.entry_no).join(', ')}</span>}
           {dc.warnings?.map((w: string) => <span key={w} className="font-semibold text-amber-700">⚠ {w}</span>)}
           {dc.warnings?.length > 0 && <button type="button" className="btn-primary ml-auto py-1 text-xs" onClick={() => use(dc)}>{mode === 'OUT' ? 'Make gate pass anyway' : 'Make gate entry anyway'}</button>}
@@ -134,6 +142,7 @@ export function GateInwardsPage() {
     <DcScanBar mode="IN" onLoad={(values) => setNw({ key: Date.now(), values })} />
     <CrudPage
       uppercase
+      dateFormat="dmy"
       newWith={nw}
       path="gate-inwards"
       title="Inward Gate Entry"
@@ -158,7 +167,7 @@ export function GateInwardsPage() {
           sortable: true,
           render: (r: any) => (
             <div className="text-xs">
-              <span className="font-semibold text-ink">{fmtDate(r.entry_date)}</span>
+              <span className="font-semibold text-ink">{fmtDmy(r.entry_date)}</span>
               {r.entry_time && <span className="ml-1 text-ink-secondary tabular-nums">{r.entry_time}</span>}
             </div>
           ),
@@ -275,6 +284,7 @@ export function GateOutwardsPage() {
     <DcScanBar mode="OUT" onLoad={(values) => setNw({ key: Date.now(), values })} />
     <CrudPage
       uppercase
+      dateFormat="dmy"
       newWith={nw}
       path="gate-outwards"
       title="Outward Gate Entry"
@@ -299,7 +309,7 @@ export function GateOutwardsPage() {
           sortable: true,
           render: (r: any) => (
             <div className="text-xs">
-              <span className="font-semibold text-ink">{fmtDate(r.pass_date)}</span>
+              <span className="font-semibold text-ink">{fmtDmy(r.pass_date)}</span>
               {r.pass_time && <span className="ml-1 text-ink-secondary tabular-nums">{r.pass_time}</span>}
             </div>
           ),
@@ -352,7 +362,7 @@ export function GateOutwardsPage() {
           render: (r: any) => (
             r.expected_return_date ? (
               <span className="text-xs text-amber-700 font-medium">
-                {fmtDate(r.expected_return_date)}
+                {fmtDmy(r.expected_return_date)}
               </span>
             ) : <span className="text-ink-muted">N/A</span>
           ),
@@ -411,6 +421,7 @@ const VISITOR_STATUSES = [{ value: 'IN', label: 'In' }, { value: 'OUT', label: '
 export function GateVisitorsPage() {
   return (
     <CrudPage
+      dateFormat="dmy"
       path="gate-visitors"
       title="Visitor / Contractor Register"
       permission="GATE_INWARD"
@@ -425,7 +436,7 @@ export function GateVisitorsPage() {
         { key: 'visit_date', header: 'Date & Time', sortable: true,
           render: (r: any) => (
             <div className="text-xs">
-              <span className="font-semibold text-ink">{fmtDate(r.visit_date)}</span>
+              <span className="font-semibold text-ink">{fmtDmy(r.visit_date)}</span>
               <span className="ml-1 tabular-nums text-ink-secondary">{r.in_time ?? '—'}{r.out_time ? ` – ${r.out_time}` : ''}</span>
             </div>
           ) },

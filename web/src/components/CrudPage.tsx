@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
-import { Plus, Pencil, Trash2, Filter as FilterIcon } from 'lucide-react';
+import { Plus, Pencil, Trash2, Filter as FilterIcon, Calendar } from 'lucide-react';
 import { useAuth } from '../lib/auth';
 import { useList, useSave, useRemove, useListState } from '../hooks/useResource';
 import { useLookup, toOptions, toPlainOptions, useStatuses } from '../hooks/useLookup';
@@ -46,6 +46,8 @@ export interface FormField {
   render?: (value: unknown, onChange: (v: unknown) => void) => ReactNode;
   /** Force typed / pasted text to uppercase. */
   uppercase?: boolean;
+  /** Display and edit date field as dd/mm/yyyy while storing ISO yyyy-mm-dd. */
+  dateFormat?: 'dmy';
 }
 
 /** A filter control rendered above the table. */
@@ -98,6 +100,8 @@ export interface CrudConfig<T> {
   newWith?: { key: number; values: Record<string, unknown> } | null;
   /** Force all text/textarea/scan inputs on this page to uppercase (Caps Lock). */
   uppercase?: boolean;
+  /** Display and edit date fields as dd/mm/yyyy while storing ISO yyyy-mm-dd. */
+  dateFormat?: 'dmy';
 }
 
 export function CrudPage<T extends { id: number }>(cfg: CrudConfig<T>) {
@@ -280,7 +284,11 @@ export function CrudPage<T extends { id: number }>(cfg: CrudConfig<T>) {
         <fieldset disabled={save.isPending} aria-busy={save.isPending} className="min-w-0">
           <FormSection cols={2}>
             {cfg.fields.map((f) => (
-              <FormControl key={f.name} field={cfg.uppercase && f.uppercase === undefined ? { ...f, uppercase: true } : f}
+              <FormControl key={f.name} field={{
+                ...f,
+                ...(cfg.uppercase && f.uppercase === undefined ? { uppercase: true } : {}),
+                ...(cfg.dateFormat && f.dateFormat === undefined ? { dateFormat: cfg.dateFormat } : {}),
+              }}
                 value={values[f.name]}
                 error={errors[f.name]}
                 onScanned={(vals, warning) => {
@@ -367,6 +375,85 @@ function defaultModalSize(fields: FormField[]): 'sm' | 'md' | 'lg' {
   return fields.length > 12 ? 'lg' : 'md';
 }
 
+const isoToDmy = (v: unknown): string => {
+  const iso = toDateInput(v);
+  if (!iso) return '';
+  const [y, m, d] = iso.split('-');
+  return y && m && d ? `${d}/${m}/${y}` : '';
+};
+
+const dmyToIso = (raw: string): string | null => {
+  const m = raw.trim().match(/^(\d{2})\/(\d{2})\/(\d{4})$/);
+  if (!m) return null;
+  const [, dd, mm, yyyy] = m;
+  const dt = new Date(Number(yyyy), Number(mm) - 1, Number(dd));
+  if (dt.getFullYear() !== Number(yyyy) || dt.getMonth() !== Number(mm) - 1 || dt.getDate() !== Number(dd)) return null;
+  return `${yyyy}-${mm}-${dd}`;
+};
+
+function DateDmyControl({ field, span, value, error, onChange }: {
+  field: FormField; span: string; value: unknown; error?: string; onChange: (v: unknown) => void;
+}) {
+  const [text, setText] = useState(() => isoToDmy(value));
+  const pickerRef = useRef<HTMLInputElement>(null);
+  useEffect(() => {
+    setText(isoToDmy(value));
+  }, [value]);
+
+  const handleText = (raw: string) => {
+    const cleaned = raw.replace(/[^\d/]/g, '').slice(0, 10);
+    setText(cleaned);
+    if (!cleaned) { onChange(null); return; }
+    const iso = dmyToIso(cleaned);
+    if (iso) onChange(iso);
+  };
+
+  return (
+    <div className={span}>
+      <label className="label">
+        {field.label}
+        {field.required && <span className="ml-0.5 text-red-500">*</span>}
+      </label>
+      <div className="relative flex items-center">
+        <input
+          type="text"
+          inputMode="numeric"
+          placeholder="dd/mm/yyyy"
+          disabled={field.readOnly}
+          readOnly={field.readOnly}
+          value={text}
+          onChange={(e) => handleText(e.target.value)}
+          className={`input pr-9 tabular-nums ${field.readOnly ? 'bg-surface-muted text-ink-secondary' : ''} ${error ? 'border-red-400 focus:border-red-500 focus:ring-red-500/20' : ''}`}
+        />
+        {!field.readOnly && (
+          <>
+            <button
+              type="button"
+              tabIndex={-1}
+              title="Pick date"
+              onClick={() => pickerRef.current?.showPicker?.() ?? pickerRef.current?.focus()}
+              className="absolute right-2.5 text-ink-muted hover:text-ink"
+            >
+              <Calendar size={14} />
+            </button>
+            <input
+              ref={pickerRef}
+              type="date"
+              tabIndex={-1}
+              aria-hidden="true"
+              value={toDateInput(value)}
+              onChange={(e) => onChange(e.target.value || null)}
+              className="pointer-events-none absolute right-0 h-0 w-0 opacity-0"
+            />
+          </>
+        )}
+      </div>
+      {error && <p className="mt-1 text-caption text-red-600">{error}</p>}
+      {!error && field.hint && <p className="mt-1 text-caption text-ink-muted">{field.hint}</p>}
+    </div>
+  );
+}
+
 /* ----------------------------------------------------- field renderers */
 
 function FormControl({ field, value, error, onChange, onScanned }: {
@@ -412,6 +499,10 @@ function FormControl({ field, value, error, onChange, onScanned }: {
         const v = e.target.value === '' ? null : e.target.value;
         onChange(v, v != null && field.lookup ? (lookup.data ?? []).find((r: any) => String(r.id) === String(v)) : undefined);
       }} />;
+  }
+
+  if (field.type === 'date' && field.dateFormat === 'dmy') {
+    return <DateDmyControl field={field} span={span} value={value} error={error} onChange={onChange} />;
   }
 
   const isText = !field.type || field.type === 'text';
