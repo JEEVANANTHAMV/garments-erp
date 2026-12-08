@@ -596,9 +596,30 @@ export default function CadRequirementDetailPage() {
    * less the fabric (process) loss % — bulk = (grand − sample) × (1 − loss), sample = sample × (1 − loss).
    * The F.PRGM grand total already contains the sample, so the sample is split out, not added on top.
    */
-  const cutLossPct = header.fabric_allowance_pct != null && !isNaN(Number(header.fabric_allowance_pct))
-    ? Number(header.fabric_allowance_pct) : (isWoven ? 2.0 : 12.0);
-  const cutQtyFor = (fp: { grand_total_qty?: number | string; sample_qty?: number | string } | undefined, lossPct = cutLossPct) => {
+  const lossPctFor = (fp?: { fabric_type?: string; gsm?: number | string; dia_val?: string }) => {
+    if (fp?.fabric_type) {
+      const matched = markers.filter((m) =>
+        m.fabric_type === fp.fabric_type
+        && (!fp.gsm || !m.gsm || Number(m.gsm) === Number(fp.gsm))
+        && (!fp.dia_val || !m.dia_val || String(m.dia_val) === String(fp.dia_val))
+      );
+      const pool = matched.length ? matched : markers.filter((m) => m.fabric_type === fp.fabric_type);
+      const withLoss = pool.filter((m) => m.fabric_allowance_pct != null && !isNaN(Number(m.fabric_allowance_pct)));
+      if (withLoss.length) {
+        const wSum = withLoss.reduce((s, m) => s + (Number(m.total_req_qty) || 0), 0);
+        if (wSum > 0) return Math.round((withLoss.reduce((s, m) => s + (Number(m.total_req_qty) || 0) * Number(m.fabric_allowance_pct), 0) / wSum) * 100) / 100;
+        return Math.round((withLoss.reduce((s, m) => s + Number(m.fabric_allowance_pct), 0) / withLoss.length) * 100) / 100;
+      }
+    }
+    const allBase = markers.reduce((s, m) => s + (Number(m.total_req_qty) || 0), 0);
+    if (allBase > 0) {
+      return Math.round((markers.reduce((s, m) => s + (Number(m.total_req_qty) || 0) * (Number(m.fabric_allowance_pct ?? header.fabric_allowance_pct) || 0), 0) / allBase) * 100) / 100;
+    }
+    if (markers.length > 0 && markers[0].fabric_allowance_pct != null) return Number(markers[0].fabric_allowance_pct) || 0;
+    return header.fabric_allowance_pct != null && !isNaN(Number(header.fabric_allowance_pct))
+      ? Number(header.fabric_allowance_pct) : (isWoven ? 2.0 : 12.0);
+  };
+  const cutQtyFor = (fp: { fabric_type?: string; gsm?: number | string; dia_val?: string; grand_total_qty?: number | string; sample_qty?: number | string } | undefined, lossPct = lossPctFor(fp)) => {
     const grand = Number(fp?.grand_total_qty) || 0;
     const sample = Number(fp?.sample_qty) || 0;
     const k = 1 - lossPct / 100.0;
@@ -766,7 +787,7 @@ export default function CadRequirementDetailPage() {
             uom: fab.uom || (isWoven ? 'MTR' : 'KG'),
           });
 
-          const cut = cutQtyFor({ grand_total_qty: grand, sample_qty: sample });
+          const cut = cutQtyFor({ fabric_type: fab.fabric_type, gsm: fab.gsm, dia_val: fab.dia_val, grand_total_qty: grand, sample_qty: sample });
 
           cutLines.push({
             fabric_type: fab.fabric_type,
@@ -1522,8 +1543,8 @@ export default function CadRequirementDetailPage() {
               const matchingFp = fabricProgram.find((fp) => sameFabricRow(fp, cl));
               const fpGrand = Number(matchingFp?.grand_total_qty || 0);
               const sampleQty = Number(matchingFp?.sample_qty || 0);
-              const lossPct = cutLossPct;
-              const cq = matchingFp ? cutQtyFor(matchingFp) : { net_qty: Number(cl.net_qty) || 0, sample_qty: Number(cl.sample_qty) || 0 };
+              const lossPct = lossPctFor(matchingFp ?? cl);
+              const cq = matchingFp ? cutQtyFor(matchingFp, lossPct) : { net_qty: Number(cl.net_qty) || 0, sample_qty: Number(cl.sample_qty) || 0 };
               const bulkNetCut = cq.net_qty;
               const sampleNetCut = cq.sample_qty;
 

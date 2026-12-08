@@ -80,7 +80,14 @@ const LOOKUPS: Record<string, LookupDef> = {
   dias:        { sql: `SELECT id, dia_value AS code, CONCAT(dia_value,'\" Dia') AS label FROM mst_dia WHERE company_id=? AND is_active=1 ORDER BY dia_value`, scoped: true },
   'material-categories': { sql: `SELECT id, category_code AS code, category_name AS label, material_type FROM mst_material_category WHERE company_id=? AND is_active=1 ORDER BY category_name`, scoped: true },
 
-  yarns:       { sql: `SELECT id, yarn_code AS code, yarn_name AS label, base_uom, std_rate, yarn_base_id, count_id, count_value, count_type, ply, twist FROM mst_yarn WHERE company_id=? AND is_active=1 AND is_deleted=0 ORDER BY yarn_name`, scoped: true },
+  yarns:       { sql: `SELECT y.id, y.yarn_code AS code,
+                            IF(yb.base_name IS NOT NULL AND LOCATE(LOWER(yb.base_name), LOWER(y.yarn_name)) = 0,
+                               CONCAT(yb.base_name, ' — ', y.yarn_name),
+                               y.yarn_name) AS label,
+                            y.base_uom, y.std_rate, y.yarn_base_id, y.count_id, y.count_value, y.count_type, y.ply, y.twist
+                       FROM mst_yarn y
+                       LEFT JOIN mst_yarn_base yb ON yb.id = y.yarn_base_id
+                      WHERE y.company_id=? AND y.is_active=1 AND y.is_deleted=0 ORDER BY label`, scoped: true },
   'yarn-counts': { sql: `SELECT id, count_value AS code, CONCAT(count_value, ' ', count_type) AS label, count_value, count_type, sort_order FROM mst_yarn_count WHERE company_id=? AND is_active=1 AND is_deleted=0 ORDER BY sort_order, count_value`, scoped: true },
   'yarn-bases':  { sql: `SELECT id, base_code AS code, base_name AS label, category_id, composition_id, yarn_type, certification, base_uom, std_rate FROM mst_yarn_base WHERE company_id=? AND is_active=1 AND is_deleted=0 ORDER BY base_name`, scoped: true },
   fabrics:     { sql: `SELECT id, fabric_code AS code, fabric_name AS label, base_uom, std_rate, fabric_base_id, gsm_id, (SELECT g.gsm_value FROM mst_gsm g WHERE g.id = mst_fabric.gsm_id) AS gsm_value, width_cm, dia_inch, gauge, yarn_id, min_gsm, max_gsm FROM mst_fabric WHERE company_id=? AND is_active=1 AND is_deleted=0 ORDER BY fabric_name`, scoped: true },

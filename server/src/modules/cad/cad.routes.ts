@@ -967,7 +967,17 @@ cadRouter.post('/cad-requirements/:id/calculate', requirePermission('PRODUCTION.
         uom,
       });
 
-      const cuttingLossPct = Number.isFinite(fabricAllowancePct) ? fabricAllowancePct : (isWoven ? 2.0 : 12.0);
+      const fabMarkers = calculatedMarkers.filter((m: any) =>
+        String(m.fabric_type || '').trim().toUpperCase() === String(fab.fabric_type || '').trim().toUpperCase()
+        && m.fabric_allowance_pct != null && !isNaN(Number(m.fabric_allowance_pct))
+      );
+      const markerLossSum = fabMarkers.reduce((s: number, m: any) => s + (Number(m.total_req_qty) || 0), 0);
+      const markerLossPct = fabMarkers.length
+        ? (markerLossSum > 0
+          ? fabMarkers.reduce((s: number, m: any) => s + (Number(m.total_req_qty) || 0) * Number(m.fabric_allowance_pct), 0) / markerLossSum
+          : fabMarkers.reduce((s: number, m: any) => s + Number(m.fabric_allowance_pct), 0) / fabMarkers.length)
+        : (Number.isFinite(fabricAllowancePct) ? fabricAllowancePct : (isWoven ? 2.0 : 12.0));
+      const cuttingLossPct = Math.round(markerLossPct * 100) / 100;
       const cuttingNet = Math.round(grand * (1 - (cuttingLossPct / 100.0)) * 100) / 100;
 
       cuttingLayLines.push({
