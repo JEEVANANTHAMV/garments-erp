@@ -248,9 +248,20 @@ export function CuttingPlanDetailPage() {
   const applyColour = (c: any) => {
     if (!program) return;
     setColourName(c.color_name);
-    const fab = mainFabric(program, header.fabric_id);
-    const { fabMarkers, kg, mtr } = fabricStats(program, fab, c);
-    const sameFabricPlanned = (c.plans || []).some((p: any) => fab?.fabric_id && Number(p.fabric_id) === Number(fab.fabric_id));
+    const activeSp = (program.special_parts || []).find((sp: any) =>
+      header.part_name === sp.part_name && (!sp.fabric_id || Number(header.fabric_id) === Number(sp.fabric_id)) && !header.marker_ref
+    );
+    const fab = activeSp ? null : mainFabric(program, header.fabric_id);
+    const { fabMarkers, kg: markerKg, mtr } = activeSp ? { fabMarkers: [], kg: 0, mtr: 0 } : fabricStats(program, fab, c);
+    const spColKg = activeSp && c?.color_name && activeSp.color_kg
+      ? Number(activeSp.color_kg[c.color_name] ?? Object.entries(activeSp.color_kg).find(([k]) => k.toUpperCase() === String(c.color_name).toUpperCase())?.[1] ?? 0)
+      : 0;
+    const kg = activeSp ? (spColKg > 0 ? spColKg : Number(activeSp.total_kg || 0)) : markerKg;
+    const targetFabId = activeSp ? (activeSp.fabric_id ?? header.fabric_id) : fab?.fabric_id;
+    const sameFabricPlanned = (c.plans || []).some((p: any) =>
+      targetFabId && Number(p.fabric_id) === Number(targetFabId)
+      && (!activeSp || String(p.part_name || '').toUpperCase() === String(activeSp.part_name).toUpperCase())
+    );
     const lines = (c.sizes || []).filter((x: any) => x.size_id).map((x: any) => ({
       size_id: x.size_id, size_code: x.size_code, sku_id: null,
       order_qty: n(x.order_qty),
@@ -275,9 +286,9 @@ export function CuttingPlanDetailPage() {
       color_id: c.color_id ?? p.color_id,
       order_qty: lines.reduce((a: number, x: any) => a + x.order_qty, 0),
       planned_cut_qty: lines.reduce((a: number, x: any) => a + x.planned_qty, 0),
-      fabric_id: fab?.fabric_id ?? p.fabric_id,
+      fabric_id: targetFabId ?? p.fabric_id,
       cad_req_id: program.cad?.id ?? null,
-      marker_ref: fabMarkers.map((m: any) => m.marker_ref).join(', ').slice(0, 60) || p.marker_ref,
+      marker_ref: activeSp ? '' : (fabMarkers.map((m: any) => m.marker_ref).join(', ').slice(0, 60) || p.marker_ref),
       marker_eff_pct: program.cad?.marker_efficiency || p.marker_eff_pct,
       fabric_req_kg: kg > 0 ? Math.round(kg * 1000) / 1000 : p.fabric_req_kg,
       fabric_req_mtr: mtr > 0 ? Math.round(mtr * 100) / 100 : p.fabric_req_mtr,
@@ -370,11 +381,11 @@ export function CuttingPlanDetailPage() {
                 <span id="cp-cad" className="rounded bg-indigo-50 px-2 py-1 font-semibold text-indigo-800">CAD {program.cad.req_no} · {program.cad.status} · rejection {program.cad.rejection_pct}% · efficiency {program.cad.marker_efficiency}%</span>
               ) : <span className="rounded bg-amber-50 px-2 py-1 font-semibold text-amber-800">No CAD for this job + style — sales order quantities only</span>}
               <span className="rounded bg-surface-header px-2 py-1">Order {fmtNumber(program.style?.order_qty)} PCS</span>
-              {(program.fabrics || []).length > 0 && (
+              {((program.fabrics || []).length > 0 || (program.special_parts || []).length > 0) && (
                 <div className="flex flex-wrap items-center gap-1.5" data-cp-fabric-pills>
                   <span className="text-ink-secondary font-medium">Fabric:</span>
                   {(program.fabrics || []).map((pf: any) => {
-                    const activeFab = Number(header.fabric_id || fab?.fabric_id) === Number(pf.fabric_id);
+                    const activeFab = Number(header.fabric_id || fab?.fabric_id) === Number(pf.fabric_id) && header.part_name !== 'FOLDING';
                     return (
                       <button
                         key={pf.fabric_type}
@@ -385,6 +396,7 @@ export function CuttingPlanDetailPage() {
                           const { fabMarkers, kg, mtr } = fabricStats(program, pf, selectedColour);
                           setHeader((p: any) => ({
                             ...p,
+                            part_name: p.part_name === 'FOLDING' ? 'TOP' : p.part_name,
                             fabric_id: pf.fabric_id,
                             marker_ref: fabMarkers.map((m: any) => m.marker_ref).join(', ').slice(0, 60) || p.marker_ref,
                             fabric_req_kg: kg > 0 ? Math.round(kg * 1000) / 1000 : p.fabric_req_kg,
@@ -398,6 +410,37 @@ export function CuttingPlanDetailPage() {
                         }`}
                       >
                         {pf.fabric_name || pf.fabric_type}{pf.gsm ? ` · ${pf.gsm} GSM` : ''} ({(pf.markers || []).join(', ')})
+                      </button>
+                    );
+                  })}
+                  {(program.special_parts || []).map((sp: any) => {
+                    const activeSp = header.part_name === sp.part_name && (!sp.fabric_id || Number(header.fabric_id) === Number(sp.fabric_id)) && !header.marker_ref;
+                    return (
+                      <button
+                        key={sp.key}
+                        type="button"
+                        disabled={jobLocked || readOnly}
+                        onClick={() => {
+                          const colKg = selectedColour?.color_name && sp.color_kg
+                            ? Number(sp.color_kg[selectedColour.color_name] ?? Object.entries(sp.color_kg).find(([k]) => k.toUpperCase() === String(selectedColour.color_name).toUpperCase())?.[1] ?? 0)
+                            : 0;
+                          const kg = colKg > 0 ? colKg : Number(sp.total_kg || 0);
+                          setHeader((p: any) => ({
+                            ...p,
+                            part_name: sp.part_name,
+                            fabric_id: sp.fabric_id ?? p.fabric_id,
+                            marker_ref: '',
+                            fabric_req_kg: kg > 0 ? Math.round(kg * 1000) / 1000 : p.fabric_req_kg,
+                            fabric_req_mtr: '',
+                          }));
+                        }}
+                        className={`rounded px-2.5 py-1 font-medium transition border ${
+                          activeSp
+                            ? 'bg-purple-600 text-white border-purple-600 shadow-xs'
+                            : 'bg-white text-purple-800 border-purple-200 hover:border-purple-400'
+                        }`}
+                      >
+                        {sp.label} · {sp.fabric_name || sp.fabric_type}{sp.gsm ? ` · ${sp.gsm} GSM` : ''} ({sp.total_kg} KG · No Marker)
                       </button>
                     );
                   })}

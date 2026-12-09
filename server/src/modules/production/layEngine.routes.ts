@@ -304,10 +304,39 @@ layEngineRouter.get('/cutting-plans/job-program', VIEW, ah(async (req, res) => {
         cad_cut_qty: sizes.reduce((a, x) => a + x.cad_cut_qty, 0), suggested_qty: sizes.reduce((a, x) => a + x.suggested_qty, 0),
         planned_other: sizes.reduce((a, x) => a + x.planned_other, 0),
       },
-      plans: myPlans.map((p) => ({ id: p.id, plan_no: p.plan_no, status: p.status, fabric_id: p.fabric_id, fabric_name: p.fabric_name, planned_cut_qty: p.planned_cut_qty, actual_cut_qty: p.actual_cut_qty })),
+      plans: myPlans.map((p) => ({ id: p.id, plan_no: p.plan_no, status: p.status, part_name: p.part_name, fabric_id: p.fabric_id, fabric_name: p.fabric_name, planned_cut_qty: p.planned_cut_qty, actual_cut_qty: p.actual_cut_qty })),
       marker_plies: markers.map((m) => ({ marker_ref: m.marker_ref, plies: cadPliesForColour(m, c.color_name) })),
     };
   });
+
+  const cadJson = cad ? parseJson<any>(cad.data_json, {}) : {};
+  const spMap = new Map<string, any>();
+  for (const sp of Array.isArray(cadJson?.special_parts) ? cadJson.special_parts : []) {
+    const kg = num(sp.total_kg) || (String(sp.uom ?? '').toUpperCase().startsWith('KG') ? num(sp.total_qty) : 0);
+    if (!(kg > 0)) continue;
+    const partName = up(sp.part_name || 'FOLDING');
+    const fabType = String(sp.fabric_type || sp.part_name || 'Folding Fabric');
+    const gsm = sp.gsm != null ? num(sp.gsm) : null;
+    const k = `${partName}|${norm(fabType)}|${gsm ?? ''}`;
+    if (!spMap.has(k)) {
+      const f = await fabricByName(cid, fabType, soId, styleId);
+      spMap.set(k, {
+        key: k,
+        part_name: /COLLAR/.test(partName) ? 'COLLAR' : 'FOLDING',
+        label: String(sp.part_name || 'FOLDING'),
+        fabric_type: fabType,
+        fabric_id: f?.id ?? null,
+        fabric_name: f?.fabric_name ?? null,
+        gsm,
+        total_kg: 0,
+        color_kg: {} as Record<string, number>,
+      });
+    }
+    const entry = spMap.get(k);
+    entry.total_kg = r3(entry.total_kg + kg);
+    const col = String(sp.color ?? sp.color_name ?? '').trim();
+    if (col) entry.color_kg[col] = r3((entry.color_kg[col] ?? 0) + kg);
+  }
 
   res.json({
     data: {
@@ -318,6 +347,7 @@ layEngineRouter.get('/cutting-plans/job-program', VIEW, ah(async (req, res) => {
       sizes: sizeOrder.map((sz) => ({ size_code: sizeMap.get(sz)?.size_code ?? sz, size_id: sizeMap.get(sz)?.size_id ?? null })),
       colours: colourList,
       fabrics: [...fabricsSeen.values()],
+      special_parts: [...spMap.values()],
       markers: markers.map((m) => ({ marker_ref: m.marker_ref, marker_name: m.marker_name, fabric_type: m.fabric_type, gsm: m.gsm, uom: m.uom,
         sizes: m.sizes, ratios: m.ratios, ppm: m.ppm, length_m: m.length_m, kg_per_ply: m.kg_per_ply, width_in: m.width_in })),
       plans,
