@@ -16,12 +16,12 @@ export async function yarnDescription(yarnId: number, programYarnId?: number | n
   return py?.colour && clean(py.colour) ? `${name} (${clean(py.colour)})` : name;
 }
 
-/** "Single Jersey – 180 GSM / 30" Dia / 24 G" from the knitting program (the job's fabric). */
-export function fabricDescriptionOf(p: { fabric_type?: string | null; fabric_name?: string | null; gsm?: unknown; dia?: unknown; gauge?: unknown }): string {
+/** "Single Jersey – 180 GSM / 30" Knitting Dia / 24 G" from the knitting program (never prints Finishing Dia). */
+export function fabricDescriptionOf(p: { fabric_type?: string | null; fabric_name?: string | null; gsm?: unknown; knitting_dia?: unknown; dia?: unknown; gauge?: unknown }): string {
   const base = clean(p.fabric_type) || clean(p.fabric_name) || 'Fabric';
   const gsm = clean(p.gsm);
   const parts = [`${base}${gsm ? ` – ${gsm} GSM` : ''}`];
-  if (clean(p.dia)) parts.push(`${clean(p.dia)}" Dia`);
+  if (clean(p.knitting_dia)) parts.push(`${clean(p.knitting_dia)}" Dia`);
   if (clean(p.gauge)) parts.push(`${clean(p.gauge)} G`);
   return parts.join(' / ');
 }
@@ -29,7 +29,7 @@ export function fabricDescriptionOf(p: { fabric_type?: string | null; fabric_nam
 /** Job of a knitting program: its IO no (else program no), sales order and default fabric description. */
 export async function jobSnapshot(cid: number, programId: number) {
   const p = await queryOne<any>(
-    `SELECT kp.id, kp.program_no, kp.io_no, kp.so_id, kp.status, kp.vendor_id, kp.fabric_type, kp.gsm, kp.dia, kp.gauge, f.fabric_name
+    `SELECT kp.id, kp.program_no, kp.io_no, kp.so_id, kp.status, kp.vendor_id, kp.fabric_type, kp.gsm, kp.dia, kp.knitting_dia, kp.gauge, f.fabric_name
        FROM trx_knitting_program kp LEFT JOIN mst_fabric f ON f.id = kp.fabric_id WHERE kp.id = ? AND kp.company_id = ?`, [programId, cid]);
   if (!p) return null;
   return { ...p, job_no: clean(p.io_no) || p.program_no, fabric_description: fabricDescriptionOf(p) };

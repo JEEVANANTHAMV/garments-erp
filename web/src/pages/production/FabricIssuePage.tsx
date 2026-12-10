@@ -1,6 +1,6 @@
 import { RAW_COLOUR, stateLabel } from '../../lib/rawColour';
 import { useState, useEffect, useMemo } from 'react';
-import { Card, Badge, Button, Input, DataTable, Textarea, Modal, FormSection } from '../../components/ui';
+import { Card, Badge, Button, Input, Select, DataTable, Textarea, Modal, FormSection } from '../../components/ui';
 import { api } from '../../lib/api';
 import { fmtDate, fmtNumber, today } from '../../lib/format';
 import { useToast } from '../../hooks/useToast';
@@ -88,6 +88,25 @@ function NewDcModal({ plans, onClose, onSaved }: { plans: any[]; onClose: () => 
     issue_date: today(), cutting_plan_id: '', from_location: 'FABRIC STORE', to_location: '', remarks: '',
   });
   const [stock, setStock] = useState<any[]>([]);
+  const [storeLocs, setStoreLocs] = useState<string[]>(['FABRIC STORE']);
+  const [cuttingLocs, setCuttingLocs] = useState<string[]>(['CUT-FLOOR-1', 'CUT-FLOOR-2']);
+  useEffect(() => {
+    Promise.all([
+      api.get('/lookups/warehouses').catch(() => ({ data: { data: [] } })),
+      api.get('/lookups/departments').catch(() => ({ data: { data: [] } })),
+      api.get('/cutting-tables').catch(() => ({ data: { data: [] } })),
+    ]).then(([wh, dept, ct]) => {
+      const whNames = (wh.data?.data || []).map((w: any) => String(w.label || w.code || '').trim()).filter(Boolean);
+      const cutNames = [
+        ...(ct.data?.data || []).map((t: any) => String(t.table_name || t.table_code || '').trim()),
+        ...(dept.data?.data || []).map((d: any) => String(d.label || d.code || '').trim()),
+        ...whNames,
+        'CUT-FLOOR-1', 'CUT-FLOOR-2',
+      ].filter(Boolean);
+      if (whNames.length) setStoreLocs([...new Set(['FABRIC STORE', ...whNames])]);
+      setCuttingLocs([...new Set(cutNames)]);
+    });
+  }, []);
   const [lines, setLines] = useState<any[]>([]);
   const [saving, setSaving] = useState(false);
   const plan = plans.find(p => String(p.id) === String(header.cutting_plan_id));
@@ -153,8 +172,18 @@ function NewDcModal({ plans, onClose, onSaved }: { plans: any[]; onClose: () => 
           <SearchSelect label="Cut Order" required value={header.cutting_plan_id}
             onChange={v => setHeader({ ...header, cutting_plan_id: v })}
             options={openPlans.map(p => ({ value: p.id, label: `${p.plan_no} · ${p.io_no} · ${p.style_code || ''}`, sub: p.fabric_name, right: p.status }))} />
-          <Input label="From Location (store)" value={header.from_location} onChange={e => setHeader({ ...header, from_location: e.target.value })} />
-          <Input label="To Location (cutting)" value={header.to_location} onChange={e => setHeader({ ...header, to_location: e.target.value })} />
+          <Select label="From Location (store)" value={header.from_location || ''}
+            onChange={e => setHeader({ ...header, from_location: e.target.value })}
+            options={[
+              { value: '', label: '— Select Store —' },
+              ...([...new Set([...(header.from_location ? [header.from_location] : []), ...storeLocs])]).map((loc) => ({ value: loc, label: loc })),
+            ]} />
+          <Select label="To Location (cutting)" value={header.to_location || ''}
+            onChange={e => setHeader({ ...header, to_location: e.target.value })}
+            options={[
+              { value: '', label: '— Select Cutting Location —' },
+              ...([...new Set([...(header.to_location ? [header.to_location] : []), ...cuttingLocs])]).map((loc) => ({ value: loc, label: loc })),
+            ]} />
         </FormSection>
         <RollMixWarning rollIds={lines.map((l) => Number(l.fabric_roll_id))} context="cutting DC" />
         {plan && (

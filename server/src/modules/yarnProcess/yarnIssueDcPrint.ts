@@ -18,7 +18,7 @@ export interface KnitDcPrint {
     /** typed on the DC — printed under the grid (client 06-Nov-2026: whatever is typed prints) */
     remarks?: string | null;
   };
-  lines: { io_no: string; program_no: string | null; program_fabric: string | null; yarn: string; lot_no: string | null; cones: number; net_kg: number; remarks?: string | null }[];
+  lines: { io_no: string; program_no: string | null; knitting_dia?: string | null; program_fabric: string | null; yarn: string; lot_no: string | null; cones: number; net_kg: number; remarks?: string | null }[];
   eway: null | {
     eway_bill_no: string | null; date_text: string | null; valid_until_text: string | null; expired: boolean; distance_km: number | null;
     transport_mode: string | null; transporter_name: string | null; transporter_gstin: string | null; vehicle_no: string | null;
@@ -83,8 +83,9 @@ export async function renderKnitDcPdf(d: KnitDcPrint): Promise<Buffer> {
       columns: [
         { key: 'sn', label: 'S.No', align: 'center', wrap: false },
         { key: 'io', label: 'IO No', bold: true, weight: 0.6, maxWidth: 104 },
-        { key: 'prog', label: 'Knitting Program', weight: 2 },
-        { key: 'yarn', label: 'Yarn', weight: 2 },
+        { key: 'prog', label: 'Knitting Program', weight: 1.7 },
+        { key: 'knitDia', label: 'Knitting Dia', weight: 0.65, maxWidth: 85 },
+        { key: 'yarn', label: 'Yarn', weight: 1.8 },
         { key: 'lot', label: 'Lot No.', weight: 0.5, maxWidth: 90 },
         { key: 'cones', label: 'Cones', align: 'right', wrap: false },
         { key: 'net', label: 'Net Wt (KG)', align: 'right', wrap: false },
@@ -93,6 +94,7 @@ export async function renderKnitDcPdf(d: KnitDcPrint): Promise<Buffer> {
         String(i + 1),
         l.io_no || '-',
         { text: l.program_no || '-', bold: true, sub: l.program_fabric ? [`Fabric: ${l.program_fabric}`] : null },
+        l.knitting_dia || '-',
         // the line's typed remarks print under the yarn (client 06-Nov-2026)
         { text: yarnNameForPrint(l.yarn) || '-', sub: l.remarks ? [String(l.remarks)] : null },
         l.lot_no ?? '',

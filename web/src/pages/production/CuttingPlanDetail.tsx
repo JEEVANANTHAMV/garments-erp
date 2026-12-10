@@ -121,6 +121,7 @@ export function CuttingPlanDetailPage() {
   const [colors, setColors] = useState<any[]>([]);
   const [fabrics, setFabrics] = useState<any[]>([]);
   const [availSizes, setAvailSizes] = useState<any[]>([]);
+  const [locOptions, setLocOptions] = useState<string[]>(['CUT-FLOOR-1', 'CUT-FLOOR-2']);
 
   useEffect(() => {
     Promise.all([
@@ -130,13 +131,23 @@ export function CuttingPlanDetailPage() {
       api.get('/lookups/colors'),
       api.get('/lookups/fabrics'),
       api.get('/lookups/sizes'),
-    ]).then(([sol, po, st, col, fab, sz]) => {
+      api.get('/lookups/warehouses').catch(() => ({ data: { data: [] } })),
+      api.get('/lookups/departments').catch(() => ({ data: { data: [] } })),
+      api.get('/cutting-tables').catch(() => ({ data: { data: [] } })),
+    ]).then(([sol, po, st, col, fab, sz, wh, dept, ct]) => {
       setSoLines(sol.data.data || []);
       setProdOrders(po.data.data || []);
       setStyles(st.data.data || []);
       setColors(col.data.data || []);
       setFabrics(fab.data.data || []);
       setAvailSizes(sz.data.data || []);
+      const locs = [
+        ...(ct.data?.data || []).map((t: any) => String(t.table_name || t.table_code || '').trim()),
+        ...(dept.data?.data || []).map((d: any) => String(d.label || d.code || '').trim()),
+        ...(wh.data?.data || []).map((w: any) => String(w.label || w.code || '').trim()),
+        'CUT-FLOOR-1', 'CUT-FLOOR-2',
+      ].filter(Boolean);
+      setLocOptions([...new Set(locs)]);
     });
   }, []);
 
@@ -590,7 +601,12 @@ export function CuttingPlanDetailPage() {
           <Input label="Plan No" value={header.plan_no} onChange={e => setField('plan_no', e.target.value)} placeholder="Auto-generate" disabled={!isNew} />
           <Input label="Plan Date" type="date" value={header.plan_date} onChange={e => setField('plan_date', e.target.value)} required id="cp-plan-date" />
           <Input label="Required Date" type="date" value={header.required_date} onChange={e => setField('required_date', e.target.value)} id="cp-required-date" />
-          <Input label="Cutting Location" value={header.cutting_location} onChange={e => setField('cutting_location', e.target.value)} placeholder="e.g. CUT-FLOOR-1" />
+          <Select label="Cutting Location" value={header.cutting_location || ''} id="cp-cutting-location"
+            onChange={e => setField('cutting_location', e.target.value)}
+            options={[
+              { value: '', label: '— Select Location —' },
+              ...([...new Set([...(header.cutting_location ? [header.cutting_location] : []), ...locOptions])]).map((loc) => ({ value: loc, label: loc })),
+            ]} />
           <Select label="Colour" value={header.color_id || ''} id="cp-colour"
             onChange={e => setField('color_id', e.target.value ? Number(e.target.value) : null)}
             options={[{ value: '', label: '— Colour —' }, ...colors.map((s: any) => ({ value: s.id, label: s.label || s.code }))]} />

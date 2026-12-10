@@ -65,6 +65,7 @@ const kpSchema = z.object({
   knitting_type: z.enum(KNITTING_TYPES).default('SOLID'),
   gsm: s.nullableStr(40),
   dia: s.nullableStr(40),
+  knitting_dia: s.nullableStr(40),
   /** Tubular / open width — decides the Dia → width rule for the roll meter calculation. */
   fabric_form: z.enum(['TUBULAR', 'OPEN_WIDTH']).nullable().optional(),
   /** CAD = made from the job's CAD fabric program line; DIRECT = entered by hand. */
@@ -101,6 +102,7 @@ const kpUpdateSchema = z.object({
   knitting_type: z.enum(KNITTING_TYPES).optional(),
   gsm: s.nullableStr(40),
   dia: s.nullableStr(40),
+  knitting_dia: s.nullableStr(40),
   fabric_form: z.enum(['TUBULAR', 'OPEN_WIDTH']).nullable().optional(),
   program_source: z.enum(['CAD', 'DIRECT']).optional(),
   cad_req_id: s.id(), cad_fp_id: s.id(), fabric_colour: s.nullableStr(80),
@@ -371,15 +373,15 @@ knittingRouter.post('/knitting/programs', requirePermission('PRODUCTION.CREATE')
       tx,
       `INSERT INTO trx_knitting_program
          (company_id, program_no, program_date, so_id, so_line_id, io_no, buyer_po_no, style_id,
-          part_name, fabric_id, fabric_type, knitting_type, gsm, dia, fabric_form, gauge, loop_length,
+          part_name, fabric_id, fabric_type, knitting_type, gsm, dia, knitting_dia, fabric_form, gauge, loop_length,
           required_qty_kg, required_date, job_work_type, vendor_id, status, remarks, created_by,
           program_source, cad_req_id, cad_fp_id, fabric_colour)
-       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
       [
         cid, programNo, body.program_date, body.so_id ?? null, body.so_line_id ?? null,
         body.io_no ?? null, body.buyer_po_no ?? null,
         body.style_id ?? null, partName, body.fabric_id ?? null, body.fabric_type ?? null,
-        body.knitting_type, body.gsm ?? null, body.dia ?? null, body.fabric_form ?? null, body.gauge ?? null, body.loop_length ?? null,
+        body.knitting_type, body.gsm ?? null, body.dia ?? null, body.knitting_dia ?? null, body.fabric_form ?? null, body.gauge ?? null, body.loop_length ?? null,
         body.required_qty_kg, body.required_date ?? null, body.job_work_type,
         body.vendor_id ?? null, body.status, body.remarks ?? null, uid,
         body.program_source, body.cad_req_id ?? null, body.cad_fp_id ?? null, body.fabric_colour ?? null,
@@ -453,7 +455,7 @@ knittingRouter.put('/knitting/programs/:id', requirePermission('PRODUCTION.UPDAT
     // an omitted field is left untouched while an explicit null clears it.
     const FIELDS = [
       'program_date', 'so_id', 'so_line_id', 'io_no', 'buyer_po_no', 'style_id', 'part_name',
-      'fabric_id', 'fabric_type', 'knitting_type', 'gsm', 'dia', 'fabric_form', 'gauge',
+      'fabric_id', 'fabric_type', 'knitting_type', 'gsm', 'dia', 'knitting_dia', 'fabric_form', 'gauge',
       'loop_length', 'required_qty_kg', 'required_date', 'job_work_type',
       'vendor_id', 'status', 'remarks', 'program_source', 'cad_req_id', 'cad_fp_id', 'fabric_colour',
     ] as const;

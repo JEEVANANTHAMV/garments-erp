@@ -163,7 +163,7 @@ async function loadDc(cid: number, id: number) {
       WHERE kd.id = ? AND kd.company_id = ?`, [id, cid]);
   if (!h) throw NotFound('Knitting yarn issue DC not found');
   const lines = await query<any>(
-    `SELECT l.*, kp.program_no, kp.io_no, kp.status AS program_status, y.yarn_code, y.yarn_name
+    `SELECT l.*, kp.program_no, kp.io_no, kp.knitting_dia, kp.status AS program_status, y.yarn_code, y.yarn_name
        FROM trx_knitting_dc_line l LEFT JOIN trx_knitting_program kp ON kp.id = l.program_id LEFT JOIN mst_yarn y ON y.id = l.yarn_id
       WHERE l.dc_id = ? ORDER BY l.line_no, l.id`, [id]);
   for (const l of lines) { l.cones = n(l.cones); l.net_weight_kg = n(l.net_weight_kg); }
@@ -649,7 +649,7 @@ async function pdfData(cid: number, id: number, printedBy: string | null, reprin
       contractor_address: h.contractor_address_snapshot ?? party?.address ?? null, contractor_gstin: h.contractor_gstin_snapshot ?? h.vendor_gstin ?? null,
       contractor_phone: phone?.phone ?? null, vehicle_no: h.vehicle_no ?? null, purpose: h.purpose ?? DEFAULT_PURPOSE, cancel_reason: h.cancel_reason ?? null, remarks: h.remarks ?? null },
     // IO No of the program (else the job snapshot), the program no + the program's fabric, the yarn name as on the DC
-    lines: lines.map((l) => ({ io_no: l.io_no ?? l.job_no_snapshot ?? '', program_no: l.program_no ?? null, program_fabric: l.fabric_description_snapshot ?? null,
+    lines: lines.map((l) => ({ io_no: l.io_no ?? l.job_no_snapshot ?? '', program_no: l.program_no ?? null, knitting_dia: l.knitting_dia ?? null, program_fabric: l.fabric_description_snapshot ?? null,
       yarn: l.yarn_description_snapshot ?? l.yarn_name ?? '', lot_no: l.lot_no ?? null, cones: n(l.cones), net_kg: n(l.net_weight_kg), remarks: l.remarks ?? null })),
     // e-way bill block only when the DC needs one (spec §15.3 / §16.3: no empty panel); QR only from the verified payload
     eway: e && e.is_required ? {

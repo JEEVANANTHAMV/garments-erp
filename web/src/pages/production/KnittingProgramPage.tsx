@@ -94,6 +94,7 @@ const emptyForm = () => ({
   knitting_type: 'SOLID' as typeof KNITTING_TYPES[number],
   gsm: '',
   dia: '',
+  knitting_dia: '',
   fabric_form: '' as '' | 'TUBULAR' | 'OPEN_WIDTH',
   /** CAD = from the job's CAD fabric program line (fills fabric / GSM / Dia / colour / KG); DIRECT = by hand */
   program_source: 'CAD' as 'CAD' | 'DIRECT',
@@ -234,6 +235,7 @@ export default function KnittingProgramPage() {
       knitting_type: prog.knitting_type ?? 'SOLID',
       gsm: prog.gsm ?? '',
       dia: prog.dia ?? '',
+      knitting_dia: prog.knitting_dia ?? '',
       fabric_form: prog.fabric_form ?? '',
       program_source: prog.program_source ?? 'DIRECT',
       cad_req_id: prog.cad_req_id ?? '',
@@ -808,8 +810,10 @@ export default function KnittingProgramPage() {
                 </select></label>
               <Input label="GSM (Target)" value={form.gsm}
                 onChange={(e) => setF('gsm', e.target.value)} id="kp-gsm" />
-              <Input label="Dia (Target)" value={form.dia}
+              <Input label="Finishing Dia (CAD)" value={form.dia}
                 onChange={(e) => setF('dia', e.target.value)} id="kp-dia" />
+              <Input label="Knitting Dia" placeholder="e.g. 30" value={form.knitting_dia}
+                onChange={(e) => setF('knitting_dia', e.target.value)} id="kp-knitting-dia" />
               <Input label="Gauge" placeholder="e.g. 24 GG" value={form.gauge}
                 onChange={(e) => setF('gauge', e.target.value)} id="kp-gauge" />
               <Input label="Loop Length" value={form.loop_length}
@@ -1179,7 +1183,8 @@ function DetailView({ prog }: { prog: any }) {
         <InfoRow label="Status" value={<StatusPill status={prog.status} />} />
         <InfoRow label="Fabric Type" value={prog.fabric_type ?? prog.fabric_name ?? '—'} />
         <InfoRow label="GSM" value={prog.gsm ?? '—'} />
-        <InfoRow label="Dia" value={prog.dia ?? '—'} />
+        <InfoRow label="Finishing Dia" value={prog.dia ?? '—'} />
+        <InfoRow label="Knitting Dia" value={prog.knitting_dia ?? '—'} />
         <InfoRow label="Fabric form" value={prog.fabric_form === 'OPEN_WIDTH' ? 'Open width' : prog.fabric_form === 'TUBULAR' ? 'Tubular' : '—'} />
         <InfoRow label="Gauge" value={prog.gauge ?? '—'} />
         <InfoRow label="Required KG" value={<span className="font-semibold">{fmtDecimal(prog.required_qty_kg, 2)}</span>} />
