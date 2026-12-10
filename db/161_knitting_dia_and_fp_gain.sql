@@ -18,9 +18,10 @@ SET @x = (SELECT COUNT(*) FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = D
 SET @s = IF(@x = 0, 'ALTER TABLE trx_fabric_process_inward ADD COLUMN gain_kg DECIMAL(12,3) NOT NULL DEFAULT 0.000 AFTER loss_kg', 'SELECT 1');
 PREPARE st FROM @s; EXECUTE st; DEALLOCATE PREPARE st;
 
--- 4) trx_fabric_process_inward_line.gain_kg
-SET @x = (SELECT COUNT(*) FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'trx_fabric_process_inward_line' AND COLUMN_NAME = 'gain_kg');
-SET @s = IF(@x = 0, 'ALTER TABLE trx_fabric_process_inward_line ADD COLUMN gain_kg DECIMAL(12,3) NOT NULL DEFAULT 0.000 AFTER loss_kg', 'SELECT 1');
+-- 4) trx_fabric_process_roll_out.gain_kg (if table exists)
+SET @t = (SELECT COUNT(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'trx_fabric_process_roll_out');
+SET @x = (SELECT COUNT(*) FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'trx_fabric_process_roll_out' AND COLUMN_NAME = 'gain_kg');
+SET @s = IF(@t = 1 AND @x = 0, 'ALTER TABLE trx_fabric_process_roll_out ADD COLUMN gain_kg DECIMAL(12,3) NOT NULL DEFAULT 0.000 AFTER loss_kg', 'SELECT 1');
 PREPARE st FROM @s; EXECUTE st; DEALLOCATE PREPARE st;
 
 -- 5) trx_fabric_process_order.gain_kg
