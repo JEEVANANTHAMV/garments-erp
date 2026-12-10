@@ -135,7 +135,8 @@ function InwardEditor({ editId, fpoId: fpoParam, onBack, onDone, onPickDc }: { e
     if (!d) return null;
     const t = d.reconciliation.total;
     const good = t.good_kg + tot.good, rej = t.reject_kg + tot.rej, loss = t.loss_kg + tot.loss;
-    return { outward_kg: t.outward_kg, good_kg: r3(good), reject_kg: r3(rej), loss_kg: r3(loss), balance_kg: r3(Math.max(0, t.outward_kg - good - rej - loss)) };
+    const gain = Math.max(0, r3(good + rej + loss - t.outward_kg));
+    return { outward_kg: t.outward_kg, good_kg: r3(good), reject_kg: r3(rej), loss_kg: r3(loss), gain_kg: gain, balance_kg: r3(Math.max(0, t.outward_kg - good - rej - loss)) };
   }, [d, tot.good, tot.rej, tot.loss]);
   const jobSummary = useMemo(() => groupByJob(lines).map((g) => {
     const rolls = [...new Set(g.rows.map((r) => r.roll_in_id))];
@@ -152,8 +153,6 @@ function InwardEditor({ editId, fpoId: fpoParam, onBack, onDone, onPickDc }: { e
     if (!d) return;
     if (!used.length) { toast('Enter good / reject / loss KG for the rolls received', 'warning'); return; }
     if (!head.received_by.trim()) { toast('Received by is required', 'warning'); return; }
-    const over = [...new Set(used.map((l) => l.roll_in_id))].find((rid) => accounted(rid) > (lines.find((l) => l.roll_in_id === rid)?.open_kg ?? 0) + 0.0005);
-    if (over) { const l = lines.find((x) => x.roll_in_id === over)!; toast(`Roll ${l.input_roll}: good + reject + loss is more than the open ${kg(l.open_kg)} KG`, 'warning'); return; }
     const noReason = used.find((l) => n(l.reject_kg) > 0 && !l.reject_reason);
     if (noReason) { toast(`Roll ${noReason.input_roll}: choose the reject reason`, 'warning'); return; }
     setBusy(true);
@@ -248,11 +247,14 @@ function GrnJobRows({ g, dyeing, rules, reasons, set, split, remove, accounted }
       <tr className="bg-sky-50/70"><td colSpan={dyeing ? 15 : 14} className="px-2 py-1.5 text-small font-semibold text-sky-900">Job {g.io_no}{g.rows[0].buyer_po_no ? ` · PO ${g.rows[0].buyer_po_no}` : ''}{g.rows[0].style_code ? ` · Style ${g.rows[0].style_code}` : ''}</td></tr>
       {g.rows.map((l, i) => {
         const first = i === 0 || g.rows[i - 1].roll_in_id !== l.roll_in_id;
-        const over = accounted(l.roll_in_id) > l.open_kg + 0.0005;
+        const gain = Math.max(0, r3(accounted(l.roll_in_id) - l.open_kg));
         return (
-          <tr key={l.key} className={`border-t border-surface-divider ${over ? 'bg-red-50' : ''}`}>
+          <tr key={l.key} className={`border-t border-surface-divider ${gain > 0.0005 ? 'bg-sky-50/60' : ''}`}>
             <td className="px-2 py-1 tabular-nums">{first ? l.input_roll : <span className="text-ink-muted">↳ split</span>}</td>
-            <td className="px-2 py-1 text-right tabular-nums">{first ? kg(l.open_kg) : ''}</td>
+            <td className="px-2 py-1 text-right tabular-nums">
+              {first ? kg(l.open_kg) : ''}
+              {first && gain > 0.0005 && <div className="text-micro font-semibold text-sky-700">+{kg(gain)} gain</div>}
+            </td>
             <td className="px-1 py-1"><input className={`${inp} w-28`} value={l.output_roll_no} onChange={(e) => set(l.key, { output_roll_no: e.target.value })} /></td>
             {dyeing && <td className="px-2 py-1 text-ink-secondary">{first ? (l.fabric_color || '—') : ''}</td>}
             <td className="px-1 py-1"><input className={`${inp} ${dyeing ? 'w-28' : 'w-20'}`} placeholder={dyeing ? 'Dye colour' : ''} value={l.color_name} onChange={(e) => set(l.key, { color_name: e.target.value })} /></td>

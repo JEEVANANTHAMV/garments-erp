@@ -345,7 +345,8 @@ fabricProcessingRouter.get(['/fabric-process/outward', '/fabric-processing/order
             COUNT(ri.id) AS roll_count, COUNT(DISTINCT ri.so_id) AS job_count,
             GROUP_CONCAT(DISTINCT ri.io_no ORDER BY ri.io_no SEPARATOR ', ') AS jobs,
             COALESCE(SUM(ri.weight_kg), 0) AS outward_kg, COALESCE(SUM(ri.good_kg), 0) AS good_kg,
-            COALESCE(SUM(ri.reject_kg), 0) AS reject_kg, COALESCE(SUM(ri.loss_kg), 0) AS loss_kg
+            COALESCE(SUM(ri.reject_kg), 0) AS reject_kg, COALESCE(SUM(ri.loss_kg), 0) AS loss_kg,
+            COALESCE(SUM(ri.gain_kg), 0) AS gain_kg
        FROM trx_fabric_process_order o
        LEFT JOIN trx_fabric_process_roll_in ri ON ri.fpo_id = o.id
        LEFT JOIN mst_party v ON v.id = o.vendor_id
@@ -356,7 +357,7 @@ fabricProcessingRouter.get(['/fabric-process/outward', '/fabric-processing/order
   res.json({
     data: rows.map((o) => {
       const bal = ['CANCELLED', 'DRAFT'].includes(o.status) ? 0 : r3(n(o.outward_kg) - n(o.good_kg) - n(o.reject_kg) - n(o.loss_kg));
-      return { ...o, outward_kg: n(o.outward_kg), good_kg: n(o.good_kg), reject_kg: n(o.reject_kg), loss_kg: n(o.loss_kg), balance_kg: Math.max(0, bal),
+      return { ...o, outward_kg: n(o.outward_kg), good_kg: n(o.good_kg), reject_kg: n(o.reject_kg), loss_kg: n(o.loss_kg), gain_kg: n(o.gain_kg), balance_kg: Math.max(0, bal),
         input_weight_kg: n(o.outward_kg), output_weight_kg: n(o.good_kg) };
     }),
   });
@@ -366,16 +367,16 @@ fabricProcessingRouter.get(['/fabric-process/outward', '/fabric-processing/order
 async function reconciliation(fpoId: number) {
   const rows = await query<any>(
     `SELECT ri.so_id, COALESCE(ri.io_no, 'STOCK') AS io_no, ri.buyer_po_no, st.style_code, ri.color_name,
-            COUNT(*) AS rolls, SUM(ri.weight_kg) AS outward_kg, SUM(ri.good_kg) AS good_kg, SUM(ri.reject_kg) AS reject_kg, SUM(ri.loss_kg) AS loss_kg
+            COUNT(*) AS rolls, SUM(ri.weight_kg) AS outward_kg, SUM(ri.good_kg) AS good_kg, SUM(ri.reject_kg) AS reject_kg, SUM(ri.loss_kg) AS loss_kg, SUM(ri.gain_kg) AS gain_kg
        FROM trx_fabric_process_roll_in ri LEFT JOIN mst_style st ON st.id = ri.style_id
       WHERE ri.fpo_id = ? GROUP BY ri.so_id, ri.io_no, ri.buyer_po_no, st.style_code, ri.color_name ORDER BY ri.io_no`, [fpoId]);
   const jobs = rows.map((r) => {
-    const o = n(r.outward_kg), g = n(r.good_kg), rj = n(r.reject_kg), l = n(r.loss_kg);
+    const o = n(r.outward_kg), g = n(r.good_kg), rj = n(r.reject_kg), l = n(r.loss_kg), gn = n(r.gain_kg);
     return { so_id: r.so_id, io_no: r.io_no, buyer_po_no: r.buyer_po_no, style_code: r.style_code, color_name: r.color_name, rolls: Number(r.rolls),
-      outward_kg: r3(o), good_kg: r3(g), reject_kg: r3(rj), loss_kg: r3(l), balance_kg: r3(Math.max(0, o - g - rj - l)) };
+      outward_kg: r3(o), good_kg: r3(g), reject_kg: r3(rj), loss_kg: r3(l), gain_kg: r3(gn), balance_kg: r3(Math.max(0, o - g - rj - l)) };
   });
-  const sum = (k: 'outward_kg' | 'good_kg' | 'reject_kg' | 'loss_kg' | 'balance_kg') => r3(jobs.reduce((a, j) => a + j[k], 0));
-  return { jobs, total: { outward_kg: sum('outward_kg'), good_kg: sum('good_kg'), reject_kg: sum('reject_kg'), loss_kg: sum('loss_kg'), balance_kg: sum('balance_kg') } };
+  const sum = (k: 'outward_kg' | 'good_kg' | 'reject_kg' | 'loss_kg' | 'gain_kg' | 'balance_kg') => r3(jobs.reduce((a, j) => a + j[k], 0));
+  return { jobs, total: { outward_kg: sum('outward_kg'), good_kg: sum('good_kg'), reject_kg: sum('reject_kg'), loss_kg: sum('loss_kg'), gain_kg: sum('gain_kg'), balance_kg: sum('balance_kg') } };
 }
 
 fabricProcessingRouter.get(['/fabric-process/outward/:id', '/fabric-processing/orders/:id'], requirePermission(FP.VIEW), ah(async (req, res) => {
@@ -392,7 +393,7 @@ fabricProcessingRouter.get(['/fabric-process/outward/:id', '/fabric-processing/o
   if (!o) throw NotFound('Process DC not found');
   const rolls = await query<any>(
     `SELECT ri.*, st.style_code, fb.fabric_name, fr.process_state AS source_state,
-            ROUND(ri.weight_kg - ri.good_kg - ri.reject_kg - ri.loss_kg, 3) AS balance_kg
+            GREATEST(0, ROUND(ri.weight_kg - ri.good_kg - ri.reject_kg - ri.loss_kg, 3)) AS balance_kg
        FROM trx_fabric_process_roll_in ri
        LEFT JOIN mst_style st ON st.id = ri.style_id
        LEFT JOIN mst_fabric fb ON fb.id = ri.fabric_id
@@ -618,7 +619,7 @@ fabricProcessingRouter.get('/fabric-process/inward/:id', requirePermission(FP.VI
   let draft: any = null;
   if (i.status !== 'POSTED' && i.draft_json) {
     const d = parseDraft(i.draft_json);
-    const rins = await query<any>(`SELECT ri.*, st.style_code, ROUND(ri.weight_kg - ri.good_kg - ri.reject_kg - ri.loss_kg, 3) AS open_kg
+    const rins = await query<any>(`SELECT ri.*, st.style_code, GREATEST(0, ROUND(ri.weight_kg - ri.good_kg - ri.reject_kg - ri.loss_kg, 3)) AS open_kg
                                      FROM trx_fabric_process_roll_in ri LEFT JOIN mst_style st ON st.id = ri.style_id WHERE ri.fpo_id = ?`, [i.fpo_id]);
     draft = { ...d, lines: d.lines.map((l, k) => { const ri = rins.find((x) => Number(x.id) === Number(l.roll_in_id)); return { ...l, line_index: k, input_roll_no: ri?.roll_no, fabric_color: ri?.fabric_color ?? null, io_no: ri?.io_no, buyer_po_no: ri?.buyer_po_no, style_code: ri?.style_code, open_kg: n(ri?.open_kg), input_roll_kg: n(ri?.weight_kg) }; }) };
   }
@@ -660,26 +661,28 @@ async function checkInward(tx: Tx, req: Request, body: InwardBody) {
     body.lines.filter((l) => l.good_kg > 0).forEach((l) => counts.set(l.roll_in_id, (counts.get(l.roll_in_id) ?? 0) + 1));
     if ([...counts.values()].some((c) => c > 1)) throw BadRequest(`${pt.name} does not allow splitting a roll into several output rolls`);
   }
+  const gainByRoll = new Map<number, number>();
   for (const [rid, a] of add) {
     const ri = byId.get(rid)!;
-    const done = n(ri.good_kg) + n(ri.reject_kg) + n(ri.loss_kg);
-    if (done + a.g + a.rj + a.l > n(ri.weight_kg) + EPS) {
-      throw BadRequest(`Roll ${ri.roll_no}: good + reject + loss ${r3(done + a.g + a.rj + a.l)} KG is more than the ${r3(n(ri.weight_kg))} KG sent`);
-    }
+    const prevDone = n(ri.good_kg) + n(ri.reject_kg) + n(ri.loss_kg);
+    const prevGain = Math.max(0, r3(prevDone - n(ri.weight_kg)));
+    const nextGain = Math.max(0, r3(prevDone + a.g + a.rj + a.l - n(ri.weight_kg)));
+    gainByRoll.set(rid, Math.max(0, r3(nextGain - prevGain)));
   }
 
-  return { o, pt, byId, add, rollIns };
+  return { o, pt, byId, add, rollIns, gainByRoll };
 }
 
 /** Posts a process GRN (stock, rolls, ledger, DC status) — directly, or a draft that passed QC (`existing`). */
 async function postInward(tx: Tx, req: Request, body: InwardBody, existing?: { id: number; inward_no: string }) {
   const cid = req.user!.companyId;
   const uid = req.user!.id;
-  const { o, pt, byId, add, rollIns } = await checkInward(tx, req, body);
+  const { o, pt, byId, add, rollIns, gainByRoll } = await checkInward(tx, req, body);
   const inwardNo = existing?.inward_no ?? await nextDocNumber(tx, cid, 'FP_INWARD');
   const totG = r3(body.lines.reduce((s, l) => s + l.good_kg, 0));
   const totR = r3(body.lines.reduce((s, l) => s + l.reject_kg, 0));
   const totL = r3(body.lines.reduce((s, l) => s + l.loss_kg, 0));
+  const totGain = r3([...gainByRoll.values()].reduce((s, g) => s + g, 0));
   const rejectWh = body.reject_warehouse_id ?? body.warehouse_id;
   const gate = await useGateEntry(tx, cid, { gate_inward_id: body.gate_inward_id, party_id: o.vendor_id, label: `GRN on ${o.fpo_no}` });
   // Stock GRN the rolls hang off (fabric roll stock / cutting read trx_fabric_roll via trx_grn)
@@ -693,17 +696,17 @@ async function postInward(tx: Tx, req: Request, body: InwardBody, existing?: { i
   if (existing) {
     await txExecute(tx,
       `UPDATE trx_fabric_process_inward SET inward_date = ?, challan_no = ?, vehicle_no = ?, received_by = ?, warehouse_id = ?, reject_warehouse_id = ?, grn_id = ?,
-              input_kg = ?, good_kg = ?, reject_kg = ?, loss_kg = ?, remarks = ?, status = 'POSTED', posted_by = ?, posted_at = NOW() WHERE id = ?`,
+              input_kg = ?, good_kg = ?, reject_kg = ?, loss_kg = ?, gain_kg = ?, remarks = ?, status = 'POSTED', posted_by = ?, posted_at = NOW() WHERE id = ?`,
       [body.inward_date, body.challan_no ?? null, body.vehicle_no ?? null, body.received_by, body.warehouse_id, rejectWh, grnId,
-       r3(totG + totR + totL), totG, totR, totL, body.remarks ?? null, uid, existing.id]);
+       r3(totG + totR + totL), totG, totR, totL, totGain, body.remarks ?? null, uid, existing.id]);
     inwardId = existing.id;
   } else {
     const ins = await txExecute(tx,
       `INSERT INTO trx_fabric_process_inward (company_id, inward_no, inward_date, fpo_id, vendor_id, sub_process, challan_no, vehicle_no, received_by,
-         warehouse_id, reject_warehouse_id, grn_id, input_kg, good_kg, reject_kg, loss_kg, is_reprocess, remarks, created_by, status, posted_by, posted_at)
-       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,'POSTED',?,NOW())`,
+         warehouse_id, reject_warehouse_id, grn_id, input_kg, good_kg, reject_kg, loss_kg, gain_kg, is_reprocess, remarks, created_by, status, posted_by, posted_at)
+       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,'POSTED',?,NOW())`,
       [cid, inwardNo, body.inward_date, o.id, o.vendor_id ?? null, o.sub_process, body.challan_no ?? null, body.vehicle_no ?? null, body.received_by,
-       body.warehouse_id, rejectWh, grnId, r3(totG + totR + totL), totG, totR, totL, o.is_reprocess ? 1 : 0, body.remarks ?? null, uid, uid]);
+       body.warehouse_id, rejectWh, grnId, r3(totG + totR + totL), totG, totR, totL, totGain, o.is_reprocess ? 1 : 0, body.remarks ?? null, uid, uid]);
     inwardId = Number(ins.insertId);
   }
   if (gate) await txExecute(tx, 'UPDATE trx_fabric_process_inward SET gate_inward_id = ? WHERE id = ?', [gate.id, inwardId]);
@@ -794,8 +797,13 @@ async function postInward(tx: Tx, req: Request, body: InwardBody, existing?: { i
     const ri = byId.get(rid)!;
     const done = n(ri.good_kg) + n(ri.reject_kg) + n(ri.loss_kg) + a.g + a.rj + a.l;
     await txExecute(tx,
-      `UPDATE trx_fabric_process_roll_in SET good_kg = good_kg + ?, reject_kg = reject_kg + ?, loss_kg = loss_kg + ?, status = ? WHERE id = ?`,
+      `UPDATE trx_fabric_process_roll_in SET good_kg = good_kg + ?, reject_kg = reject_kg + ?, loss_kg = loss_kg + ?, gain_kg = GREATEST(0, ROUND(good_kg + reject_kg + loss_kg - weight_kg, 3)), status = ? WHERE id = ?`,
       [r3(a.g), r3(a.rj), r3(a.l), done + EPS >= n(ri.weight_kg) ? 'RECEIVED' : 'PARTIAL', rid]);
+    const gInc = gainByRoll.get(rid) ?? 0;
+    if (gInc > 0 && ri.fabric_roll_id) {
+      await history(tx, req, { roll_id: ri.fabric_roll_id, roll_no: ri.roll_no, event: 'PROCESS_GAIN', ref_type: 'FPI', ref_id: inwardId, ref_no: inwardNo,
+        sub_process: o.sub_process, from: vendor, qty: gInc, so_id: ri.so_id, remarks: 'Weight gain on inward' });
+    }
   }
 
   // stock ledger: good into the processed store, reject into the reject store
@@ -806,14 +814,14 @@ async function postInward(tx: Tx, req: Request, body: InwardBody, existing?: { i
   // DC status: fully received when every roll is accounted
   const left = await txQueryOne<any>(tx, `SELECT COUNT(*) AS c FROM trx_fabric_process_roll_in WHERE fpo_id = ? AND status <> 'RECEIVED'`, [o.id]);
   const fpoStatus = Number(left?.c) === 0 ? 'COMPLETED' : 'PARTIALLY_RECEIVED';
-  const agg = await txQueryOne<any>(tx, 'SELECT SUM(weight_kg) w, SUM(good_kg) g, SUM(reject_kg) r, SUM(loss_kg) l FROM trx_fabric_process_roll_in WHERE fpo_id = ?', [o.id]);
-  await txExecute(tx, `UPDATE trx_fabric_process_order SET status = ?, output_weight_kg = ?, process_loss_kg = ?, process_loss_pct = ? WHERE id = ?`,
-    [fpoStatus, r3(n(agg?.g)), r3(n(agg?.l)), n(agg?.w) > 0 ? r2((n(agg?.l) / n(agg?.w)) * 100) : 0, o.id]);
+  const agg = await txQueryOne<any>(tx, 'SELECT SUM(weight_kg) w, SUM(good_kg) g, SUM(reject_kg) r, SUM(loss_kg) l, SUM(gain_kg) gn FROM trx_fabric_process_roll_in WHERE fpo_id = ?', [o.id]);
+  await txExecute(tx, `UPDATE trx_fabric_process_order SET status = ?, output_weight_kg = ?, process_loss_kg = ?, gain_kg = ?, process_loss_pct = ? WHERE id = ?`,
+    [fpoStatus, r3(n(agg?.g)), r3(n(agg?.l)), r3(n(agg?.gn)), n(agg?.w) > 0 ? r2((n(agg?.l) / n(agg?.w)) * 100) : 0, o.id]);
   if (o.reprocess_id) await txExecute(tx, `UPDATE trx_fabric_reprocess SET status = ? WHERE id = ?`, [fpoStatus === 'COMPLETED' ? 'COMPLETED' : 'IN_PROCESS', o.reprocess_id]);
   // the GRN carries the DC's job-work rate (good KG × rate)
   await valueGrnAtRate(tx, grnId, o.rate_per_kg);
 
-  return { id: inwardId, inward_no: inwardNo, fpo_no: o.fpo_no, fpo_status: fpoStatus, good_kg: totG, reject_kg: totR, loss_kg: totL, rolls: created };
+  return { id: inwardId, inward_no: inwardNo, fpo_no: o.fpo_no, fpo_status: fpoStatus, good_kg: totG, reject_kg: totR, loss_kg: totL, gain_kg: totGain, rolls: created };
 }
 
 /**
