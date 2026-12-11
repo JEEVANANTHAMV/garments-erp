@@ -116,7 +116,7 @@ productionStagesRouter.get('/cutting-plans/:id/issuable-rolls', requirePermissio
     params.push(like, like, like);
   }
   const rows = await query(
-    `SELECT fr.id, fr.roll_no, fr.lot_no, fr.shade, fr.gsm, fr.dia, fr.meters, fr.weight_kg, fr.issued_kg,
+    `SELECT fr.id, fr.roll_no, fr.lot_no, fr.shade, fr.gsm, fr.dia, fr.knitting_dia, fr.finishing_dia, fr.meters, fr.weight_kg, fr.issued_kg,
             ROUND(COALESCE(fr.weight_kg,0) - fr.issued_kg - ${RESERVED_KG_SQL('fr.id')}, 3) AS available_kg,
             ROUND(${RESERVED_KG_SQL('fr.id')}, 3) AS reserved_kg,
             fr.stock_status, fr.qc_status, fr.fabric_id, fb.fabric_name, fr.warehouse_id, wh.warehouse_name,

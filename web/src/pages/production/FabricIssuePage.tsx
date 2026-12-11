@@ -139,7 +139,7 @@ function NewDcModal({ plans, onClose, onSaved }: { plans: any[]; onClose: () => 
     .map(r => ({
       value: r.id,
       label: `${r.roll_no} · Lot ${r.lot_no || '—'} · ${r.process_state && r.process_state !== 'GREY' ? `${r.process_state}${r.color_name ? ` ${r.color_name}` : ''}` : RAW_COLOUR}${r.shade ? ` · ${r.shade}` : ''}`,
-      sub: `${r.fabric_name || ''} · GSM ${r.gsm ?? '—'} · Dia ${r.dia ?? '—'} · GRN ${r.grn_no || '—'} · ${r.warehouse_name || ''} ${r.location_bin || ''}`,
+      sub: `${r.fabric_name || ''} · GSM ${r.gsm ?? '—'} · Finishing Dia ${r.finishing_dia ?? r.dia ?? '—'} · GRN ${r.grn_no || '—'} · ${r.warehouse_name || ''} ${r.location_bin || ''}`,
       right: `${fmtNumber(r.available_kg, 3)} KG avail.`,
     })), [stock, lines]);
 
@@ -211,7 +211,7 @@ function NewDcModal({ plans, onClose, onSaved }: { plans: any[]; onClose: () => 
             <thead className="border-b bg-surface-muted text-left text-ink-secondary">
               <tr>
                 <th className="p-2">Roll No</th><th className="p-2">Lot</th><th className="p-2">Shade</th>
-                <th className="p-2">GSM</th><th className="p-2">Dia</th><th className="p-2">GRN</th>
+                <th className="p-2">GSM</th><th className="p-2">Finishing Dia</th><th className="p-2">GRN</th>
                 <th className="p-2 text-right">Roll Weight</th><th className="p-2 text-right">Available</th>
                 <th className="p-2 text-right w-40">Issue (KG)</th><th className="w-8" />
               </tr>
@@ -226,7 +226,7 @@ function NewDcModal({ plans, onClose, onSaved }: { plans: any[]; onClose: () => 
                   <tr key={l.fabric_roll_id} className="border-b">
                     <td className="p-2 tabular-nums font-semibold">{l.roll.roll_no}</td>
                     <td className="p-2">{l.roll.lot_no}</td><td className="p-2">{l.roll.shade}</td>
-                    <td className="p-2">{l.roll.gsm}</td><td className="p-2">{l.roll.dia}</td><td className="p-2">{l.roll.grn_no}</td>
+                    <td className="p-2">{l.roll.gsm}</td><td className="p-2">{l.roll.finishing_dia ?? l.roll.dia}</td><td className="p-2">{l.roll.grn_no}</td>
                     <td className="p-2 text-right"><Qty v={l.roll.weight_kg} uom="KG" dp={3} /></td>
                     <td className="p-2 text-right"><Qty v={l.roll.available_kg} uom="KG" dp={3} className="font-semibold text-emerald-700" /></td>
                     <td className="p-1.5">

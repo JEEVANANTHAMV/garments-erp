@@ -32,7 +32,7 @@ export async function renderFabricProcessDcPdf(o: {
       ? [{ key: 'fc', label: 'Fabric Colour', weight: 0.8 } as Column, { key: 'dc', label: 'Dye Colour', weight: 0.8 } as Column]
       : [{ key: 'dc', label: 'Colour', weight: 0.8 } as Column]),
     { key: 'gsm', label: 'GSM', wrap: false },
-    { key: 'dia', label: 'Dia', weight: 0.4, maxWidth: 70 },
+    { key: 'dia', label: 'Knitting Dia', weight: 0.45, maxWidth: 75 },
     { key: 'kg', label: 'Wt (KG)', align: 'right', wrap: false },
   ];
   const keys = columns.map((c) => c.key);
@@ -56,7 +56,7 @@ export async function renderFabricProcessDcPdf(o: {
         roll: r.roll_no || '-', lot: r.lot_no || '',
         fab: r.fabric_name || '-',
         fc: r.fabric_color || '', dc: (dyeing ? r.color_name : (r.color_name || r.fabric_color)) || '',
-        gsm: r.gsm != null && r.gsm !== '' ? String(r.gsm) : '', dia: r.dia || '',
+        gsm: r.gsm != null && r.gsm !== '' ? String(r.gsm) : '', dia: r.print_knitting_dia || r.knitting_dia || r.dia || '',
         kg: kg(n(r.weight_kg)),
       }));
     });

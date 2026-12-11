@@ -113,7 +113,7 @@ function OutwardEditor({ id, onBack, onOpen }: { id: number | null; onBack: () =
       target_dia: d.target_dia ?? '', target_gsm: d.target_gsm ?? '', expected_return_date: d.expected_return_date ? String(d.expected_return_date).slice(0, 10) : '', remarks: d.remarks ?? '' });
     setQuote({ quotation_id: d.quotation_id ? String(d.quotation_id) : '', quotation_line_id: d.quotation_line_id ? String(d.quotation_line_id) : '', rate_per_kg: d.rate_per_kg != null ? String(d.rate_per_kg) : '' });
     setRows((d.rolls ?? []).map((r: any) => ({ fabric_roll_id: Number(r.fabric_roll_id), roll_no: r.roll_no, lot_no: r.lot_no, fabric_name: r.fabric_name, so_id: r.so_id, io_no: r.io_no,
-      buyer_po_no: r.buyer_po_no, style_code: r.style_code, color_name: r.color_name ?? '', fabric_color: r.fabric_color ?? '', gsm: r.gsm, dia: r.dia, available_kg: n(r.weight_kg), weight_kg: n(r.weight_kg), meters: n(r.meters) })));
+      buyer_po_no: r.buyer_po_no, style_code: r.style_code, color_name: r.color_name ?? '', fabric_color: r.fabric_color ?? '', gsm: r.gsm, dia: r.knitting_dia || r.dia, available_kg: n(r.weight_kg), weight_kg: n(r.weight_kg), meters: n(r.meters) })));
   }, [d]);
 
   const groups = useMemo(() => groupByJob(rows), [rows]);
@@ -127,7 +127,7 @@ function OutwardEditor({ id, onBack, onOpen }: { id: number | null; onBack: () =
           buyer_po_no: job?.buyer_po_no ?? r.buyer_po_no, style_code: job?.styles?.[0]?.style_code ?? r.style_code,
           fabric_color: r.color_name || (r.process_state === 'GREY' ? RAW_COLOUR : ''),
           color_name: dyeing ? quoteColour(quoteDoc, quote.quotation_line_id, job?.job_no ?? r.io_no) : (r.color_name || ''),
-          gsm: r.gsm, dia: r.dia, available_kg: r.balance_kg, weight_kg: kgOf(r), meters: 0 });
+          gsm: r.gsm, dia: (r as any).knitting_dia || r.dia, available_kg: r.balance_kg, weight_kg: kgOf(r), meters: 0 });
       }
       return next;
     });
@@ -143,7 +143,7 @@ function OutwardEditor({ id, onBack, onOpen }: { id: number | null; onBack: () =
       const add: DcRow[] = [];
       for (const l of p.lines) for (const r of l.rolls) add.push({ fabric_roll_id: Number(r.id), roll_no: r.roll_no, lot_no: r.lot_no, fabric_name: r.fabric_name, so_id: r.so_id, io_no: r.io_no,
         // fabric colour = the roll as it is (Cora / Raw for knitted fabric); the job's colour (for_colour) only suggests the dye colour
-        buyer_po_no: r.buyer_po_no, style_code: null, color_name: dyeing ? (l.dye_colour ?? r.for_colour ?? '') : (r.color_name ?? ''), fabric_color: r.colour ?? '', gsm: r.gsm, dia: r.dia,
+        buyer_po_no: r.buyer_po_no, style_code: null, color_name: dyeing ? (l.dye_colour ?? r.for_colour ?? '') : (r.color_name ?? ''), fabric_color: r.colour ?? '', gsm: r.gsm, dia: r.knitting_dia || r.dia,
         available_kg: Number(r.available_kg), weight_kg: Number(r.send_kg), meters: 0 });
       if (!add.length) { toast(`${p.quotation_no}: nothing left to send (quoted KG already sent, or the job has no fabric in stock)`, 'warning'); return; }
       setRows((rs) => (replace ? add : [...rs, ...add.filter((a) => !rs.some((r) => r.fabric_roll_id === a.fabric_roll_id))]));
@@ -252,7 +252,7 @@ function OutwardEditor({ id, onBack, onOpen }: { id: number | null; onBack: () =
         <div className="max-h-[55vh] overflow-auto">
           <table className="w-full text-xs">
             <thead className="sticky top-0 z-10 bg-surface-muted text-ink-secondary"><tr>
-              {['#', 'Roll no', 'Lot no', 'Fabric', ...(dyeing ? ['Fabric colour', 'Dye colour'] : ['Colour']), 'GSM', 'Dia', 'In store KG', 'Qty (KG)', 'Mtr', ''].map((h) => <th key={h} className={`px-2 py-2 ${/KG|Mtr/.test(h) ? 'text-right' : 'text-left'}`}>{h}</th>)}
+              {['#', 'Roll no', 'Lot no', 'Fabric', ...(dyeing ? ['Fabric colour', 'Dye colour'] : ['Colour']), 'GSM', 'Knitting Dia', 'In store KG', 'Qty (KG)', 'Mtr', ''].map((h) => <th key={h} className={`px-2 py-2 ${/KG|Mtr/.test(h) ? 'text-right' : 'text-left'}`}>{h}</th>)}
             </tr></thead>
             <tbody>
               {groups.map((g) => (

@@ -119,7 +119,7 @@ function InwardEditor({ editId, fpoId: fpoParam, onBack, onDone, onPickDc }: { e
     }
     setLines((d.rolls ?? []).filter((r: any) => n(r.balance_kg) > 0.0005).map((r: any) => ({
       key: `l${++seq}`, roll_in_id: r.id, io_no: r.io_no || 'STOCK', buyer_po_no: r.buyer_po_no, style_code: r.style_code, input_roll: r.roll_no, input_kg: n(r.weight_kg), open_kg: n(r.balance_kg),
-      output_roll_no: '', color_name: r.color_name || d.color_name || '', fabric_color: r.fabric_color ?? '', good_kg: '', reject_kg: '', loss_kg: '', meters: '', gsm: r.gsm ?? d.target_gsm ?? '', dia: r.dia ?? d.target_dia ?? '', shade_no: d.shade_code ?? '', reject_reason: '',
+      output_roll_no: '', color_name: r.color_name || d.color_name || '', fabric_color: r.fabric_color ?? '', good_kg: '', reject_kg: '', loss_kg: '', meters: '', gsm: r.gsm ?? d.target_gsm ?? '', dia: r.knitting_dia ?? r.dia ?? d.target_dia ?? '', shade_no: d.shade_code ?? '', reject_reason: '',
     })));
   }, [d, existing.data]);
   const requiresQc = !!Number((types.data ?? []).find((t) => t.code === d?.sub_process)?.requires_qc);
@@ -202,7 +202,7 @@ function InwardEditor({ editId, fpoId: fpoParam, onBack, onDone, onPickDc }: { e
               <div className="max-h-[55vh] overflow-auto">
                 <table className="w-full text-xs">
                   <thead className="sticky top-0 z-10 bg-surface-muted text-ink-secondary"><tr>
-                    {['Input roll', 'Open KG', 'Output roll (blank = auto)', ...(dyeing ? ['Fabric colour', 'Dye colour'] : ['Colour']), 'Good KG', 'Reject KG', 'Loss KG', 'Reject reason', 'Mtr (measured)', 'Calc Mtr', 'GSM', 'Dia', 'Shade', ''].map((h) => <th key={h} className={`px-2 py-2 ${/KG|Mtr/.test(h) ? 'text-right' : 'text-left'}`}>{h}</th>)}
+                    {['Input roll', 'Open KG', 'Output roll (blank = auto)', ...(dyeing ? ['Fabric colour', 'Dye colour'] : ['Colour']), 'Good KG', 'Reject KG', 'Loss KG', 'Reject reason', 'Mtr (measured)', 'Calc Mtr', 'GSM', 'Knitting Dia', 'Shade', ''].map((h) => <th key={h} className={`px-2 py-2 ${/KG|Mtr/.test(h) ? 'text-right' : 'text-left'}`}>{h}</th>)}
                   </tr></thead>
                   <tbody>
                     {groupByJob(lines).map((g) => (
@@ -297,7 +297,7 @@ function InwardView({ id, onBack, onEdit }: { id: number; onBack: () => void; on
       `<tr><td>${esc(l.input_roll_no)}</td><td>${esc(l.roll_no)}</td>${dye ? `<td>${esc(l.fabric_color ?? '')}</td>` : ''}<td>${esc(l.color_name ?? '')}</td><td class="r">${kg(l.input_kg)}</td><td class="r">${kg(l.weight_kg)}</td><td class="r">${kg(l.reject_kg)}</td><td class="r">${kg(l.loss_kg)}</td><td>${esc(l.gsm ?? '')}</td><td>${esc(l.dia ?? '')}</td></tr>`).join('')).join('');
     printDoc(g.inward_no, `<h1>PROCESS INWARD / GRN — ${esc(g.process_name ?? g.sub_process)}</h1><table class="meta"><tr><td><b>GRN:</b> ${esc(g.inward_no)}</td><td><b>Date:</b> ${esc(fmtDate(g.inward_date))}</td><td><b>DC:</b> ${esc(g.fpo_no)}</td></tr>
       <tr><td><b>Supplier / Vendor:</b> ${esc(g.vendor_name)}</td><td><b>Challan:</b> ${esc(g.challan_no ?? '—')}</td><td><b>Received by:</b> ${esc(g.received_by ?? '')}</td></tr></table>`,
-      `<table><thead><tr><th>Input roll</th><th>Output roll</th>${dye ? '<th>Fabric colour</th><th>Dye colour</th>' : '<th>Colour</th>'}<th class="r">Input KG</th><th class="r">Good</th><th class="r">Reject</th><th class="r">Loss</th><th>GSM</th><th>Dia</th></tr></thead><tbody>${body}
+      `<table><thead><tr><th>Input roll</th><th>Output roll</th>${dye ? '<th>Fabric colour</th><th>Dye colour</th>' : '<th>Colour</th>'}<th class="r">Input KG</th><th class="r">Good</th><th class="r">Reject</th><th class="r">Loss</th><th>GSM</th><th>Knitting Dia</th></tr></thead><tbody>${body}
        <tr class="sub"><td colspan="${dye ? 5 : 4}">Total</td><td class="r">${kg(g.good_kg)}</td><td class="r">${kg(g.reject_kg)}</td><td class="r">${kg(g.loss_kg)}</td><td colspan="2"></td></tr></tbody></table>`);
   };
   return (

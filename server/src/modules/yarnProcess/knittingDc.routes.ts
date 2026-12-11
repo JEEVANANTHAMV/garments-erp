@@ -664,20 +664,22 @@ knittingDcRouter.post('/knitting-inwards', requirePermission('PROCESS.PRODUCTION
     for (let i = 0; i < body.rolls.length; i++) {
       const r = body.rolls[i];
       const rollNo = await allocRollNo(tx, cid, r.roll_no || `${receiptNo}-${String(i + 1).padStart(2, '0')}`, r.roll_no ? `${receiptNo}/${r.roll_no}` : null);
+      const knitDia = r.dia ?? prog.knitting_dia ?? prog.dia ?? null;
+      const finDia = prog.dia ?? null;
       const c = await calcRollFor(cid, {
         fabric_id: fabricId, weight_kg: r.weight_kg, on: body.receipt_date,
         target_gsm: r.gsm || Number.parseFloat(String(prog.gsm ?? '')) || null, actual_gsm: r.actual_gsm || null,
-        dia: r.dia ?? prog.dia ?? null, fabric_form: prog.fabric_form ?? null, actual_meters: (r.actual_meters ?? r.meters) || null,
+        dia: knitDia, fabric_form: prog.fabric_form ?? null, actual_meters: (r.actual_meters ?? r.meters) || null,
       }, tx, { tol, spec });
       const hold = c.out_of_tolerance;
       const fr = await txExecute(tx,
         `INSERT INTO trx_fabric_roll
            (company_id, grn_id, grn_line_id, fabric_id, roll_no, lot_no, meters, weight_kg,
-            gsm, dia, shade, warehouse_id, qc_status, stock_status, remarks, so_id, original_weight_kg, ${ROLL_CALC_COLS})
-         VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+            gsm, dia, knitting_dia, finishing_dia, shade, warehouse_id, qc_status, stock_status, remarks, so_id, original_weight_kg, ${ROLL_CALC_COLS})
+         VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
         [cid, grnId, grnLineId, fabricId, rollNo, lotNo, c.meters, r.weight_kg,
          c.actual_gsm || c.target_gsm ? Math.round(c.actual_gsm ?? c.target_gsm ?? 0) : null,
-         r.dia ?? prog.dia ?? null, r.shade ?? null, body.warehouse_id, hold ? 'HOLD' : 'ACCEPTED', 'AVAILABLE',
+         knitDia, knitDia, finDia, r.shade ?? null, body.warehouse_id, hold ? 'HOLD' : 'ACCEPTED', 'AVAILABLE',
          `Grey from knitting ${prog.program_no}${hold ? ` — QC hold: ${c.reasons.join('; ')}` : ''}`, prog.so_id ?? null, r.weight_kg, ...rollCalcVals(c)]);
       rolls.push({ id: fr.insertId, roll_no: rollNo, weight_kg: r.weight_kg, calc_meters: c.calc_meters, actual_meters: c.actual_meters, meters: c.meters,
         target_gsm: c.target_gsm, actual_gsm: c.actual_gsm, meter_var_pct: c.meter_var_pct, gsm_var_pct: c.gsm_var_pct, qc_status: hold ? 'HOLD' : 'ACCEPTED', hold_reasons: c.reasons });
