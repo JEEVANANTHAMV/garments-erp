@@ -2,7 +2,7 @@ import { useState } from 'react';
 import { Plus, Save, CheckCircle2, Copy, Ban, Trash2, Upload, Calculator } from 'lucide-react';
 import { Card, Badge, Button, Input, Select, Textarea, Modal, DataTable, Tabs, Checkbox, FormSection } from '../../../components/ui';
 import { api } from '../../../lib/api';
-import { fmtDate, today } from '../../../lib/format';
+import { fmtDate } from '../../../lib/format';
 import { useToast } from '../../../hooks/useToast';
 import { useLookup, toOptions } from '../../../hooks/useLookup';
 import {
