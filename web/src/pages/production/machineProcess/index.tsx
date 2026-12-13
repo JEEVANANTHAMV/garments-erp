@@ -8,6 +8,7 @@ import { ProductionTab, ProductionForm } from './Production';
 import { MaterialTab } from './Material';
 import { MastersTab } from './Masters';
 import { ReportsTab } from './Reports';
+import { ScreensTab } from './Screens';
 
 /**
  * Embroidery / Printing — machine output & costing (client developer documents + voice note 13-Oct-2026).
@@ -33,12 +34,15 @@ function MachineProcessPage({ kind }: { kind: Kind }) {
       </div>
       <Tabs active={tab} onChange={(k) => setSp({ tab: k })} tabs={[
         { key: 'dashboard', label: 'Dashboard' }, { key: 'jobs', label: 'Jobs' }, { key: 'production', label: 'Production entry' },
-        { key: 'material', label: 'Material issue / return' }, { key: 'reports', label: 'Reports' }, { key: 'masters', label: 'Masters' },
+        { key: 'material', label: 'Material issue / return' },
+        ...(kind === 'PRINTING' ? [{ key: 'screens', label: 'Screens & Mesh' }] : []),
+        { key: 'reports', label: 'Reports' }, { key: 'masters', label: 'Masters' },
       ]} />
       {tab === 'dashboard' && <DashboardTab kind={kind} />}
       {tab === 'jobs' && <JobsTab kind={kind} onNewProduction={(jobId) => openProd({ jobId })} onOpenProduction={(id) => openProd({ id })} />}
       {tab === 'production' && <ProductionTab key={prodKey} kind={kind} onOpen={openProd} />}
       {tab === 'material' && <MaterialTab kind={kind} />}
+      {tab === 'screens' && kind === 'PRINTING' && <ScreensTab />}
       {tab === 'reports' && <ReportsTab kind={kind} />}
       {tab === 'masters' && <MastersTab kind={kind} />}
       {prod && <ProductionForm key={prodKey} kind={kind} id={prod.id} jobId={prod.jobId} onClose={() => { setProd(null); setProdKey((k) => k + 1); }} />}

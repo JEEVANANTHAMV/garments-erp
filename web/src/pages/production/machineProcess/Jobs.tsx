@@ -197,6 +197,7 @@ export function JobDetail({ kind, id, onClose, onEdit, onNewProduction, onOpenPr
               {j.cost && <>
                 <div className="my-1 border-t border-surface-divider" />
                 <Kv label="Total cost" value={money(j.cost.total)} strong />
+                {kind === 'PRINTING' && num(j.cost.screen_cost) > 0 && <Kv label="Screen & mesh cost" value={money(j.cost.screen_cost)} />}
                 <Kv label="Cost / good pc" value={money(j.cost.cost_per_good)} strong />
                 {kind === 'EMBROIDERY' && <Kv label="Cost / 1,000 stitches" value={money(j.cost.cost_per_1000_stitches)} />}
                 <Kv label="Standard / variance" value={`${money(j.cost.std_total)} · ${pctTxt(j.cost.variance?.variance_pct)}`} />

@@ -2,7 +2,7 @@ import { useState } from 'react';
 import { Plus, Save, CheckCircle2, Copy, Ban, Trash2, Upload, Calculator } from 'lucide-react';
 import { Card, Badge, Button, Input, Select, Textarea, Modal, DataTable, Tabs, Checkbox, FormSection } from '../../../components/ui';
 import { api } from '../../../lib/api';
-import { fmtDate } from '../../../lib/format';
+import { fmtDate, today } from '../../../lib/format';
 import { useToast } from '../../../hooks/useToast';
 import { useLookup, toOptions } from '../../../hooks/useLookup';
 import {
@@ -338,6 +338,10 @@ function Recipes({ kind }: { kind: Kind }) {
         columns={[
           { key: 'recipe_no', header: 'Recipe', render: (r: any) => <span className="tabular-nums font-semibold text-brand-700">{r.recipe_no} <span className="text-ink-muted">v{r.version_no}</span></span> },
           { key: 'recipe_name', header: 'Name' },
+          ...(kind === 'PRINTING' ? [
+            { key: 'buyer_name', header: 'Buyer / Style', render: (r: any) => r.buyer_name || r.style_code ? `${r.buyer_name || '—'} · ${r.style_code || '—'}` : '—' },
+            { key: 'color_name', header: 'Colour / Method', render: (r: any) => `${r.color_name || '—'}${r.print_method ? ` · ${human(r.print_method)}` : ''}` },
+          ] : []),
           { key: 'design_code', header: 'Design', render: (r: any) => r.design_code ? `${r.design_code} v${r.design_version}` : '—' },
           { key: 'base', header: 'Base', render: (r: any) => `${qty(r.base_qty)} ${r.base_uom}` },
           { key: 'item_count', header: 'Materials', align: 'right' as const },
@@ -353,25 +357,36 @@ function RecipeEditor({ kind, row, onClose, onSaved }: { kind: Kind; row: any; o
   const toast = useToast();
   const p = usePerm(kind);
   const uoms = useLookup('uoms');
+  const buyers = useLookup('buyers');
+  const styles = useLookup('styles');
+  const fabrics = useLookup('fabrics');
+  const colors = useLookup('colors');
   const materials = useGet<any[]>(`${BASE[kind]}/materials`);
   const designs = useGet<any[]>(`${BASE[kind]}/designs`, { status: 'APPROVED' });
   const detail = useGet<any>(row.id ? `${BASE[kind]}/recipes/${row.id}` : null);
   const r0 = detail.data ?? row;
   const [d, setD] = useState<any>(null);
   const cur = d ?? {
-    recipe_no: r0.recipe_no ?? '', recipe_name: r0.recipe_name ?? '', design_id: r0.design_id ?? '', base_qty: r0.base_qty ?? (kind === 'PRINTING' ? 100 : 1), base_uom: r0.base_uom ?? 'PCS',
+    recipe_no: r0.recipe_no ?? '', recipe_name: r0.recipe_name ?? '', design_id: r0.design_id ?? '',
+    buyer_id: r0.buyer_id ?? '', style_id: r0.style_id ?? '', fabric_id: r0.fabric_id ?? '', color_id: r0.color_id ?? '',
+    print_method: r0.print_method ?? (kind === 'PRINTING' ? 'SCREEN' : ''), workflow_type: r0.workflow_type ?? 'DIRECT_APPROVAL', approval_reason: r0.approval_reason ?? '',
+    base_qty: r0.base_qty ?? (kind === 'PRINTING' ? 1 : 1), base_uom: r0.base_uom ?? (kind === 'PRINTING' ? 'KG' : 'PCS'),
     effective_from: r0.effective_from ?? '', remarks: r0.remarks ?? '',
     items: (r0.items ?? []).map((i: any) => ({ trim_id: i.trim_id, material_role: i.material_role, basis: i.basis, std_qty: i.std_qty, uom_id: i.uom_id, per_stock_unit: i.per_stock_unit, loss_pct: i.loss_pct, remarks: i.remarks ?? '' })),
   };
   const set = (x: any) => setD({ ...cur, ...x });
   const [busy, setBusy] = useState(false);
-  const [calc, setCalc] = useState<{ qty: string; rows: any[] | null }>({ qty: '1000', rows: null });
+  const [calc, setCalc] = useState<{ qty: string; rows: any[] | null }>({ qty: kind === 'PRINTING' ? '25' : '1000', rows: null });
+  const [trial, setTrial] = useState({ trial_date: today(), trial_qty: '1', operator_name: '', shade_match: 'Matched', result: 'PASS', remarks: '' });
   const status = r0.status ?? 'DRAFT';
   const ro = !p.master || (row.id && status !== 'DRAFT');
   const mat = (id: unknown) => (materials.data ?? []).find((m: any) => String(m.id) === String(id));
   const blank = () => ({ trim_id: '', material_role: ROLES[kind][0], basis: kind === 'EMBROIDERY' ? 'PER_PIECE' : 'PER_BASE', std_qty: '', uom_id: '', per_stock_unit: '', loss_pct: '', remarks: '' });
   const payload = () => ({
-    recipe_no: cur.recipe_no || null, recipe_name: cur.recipe_name, design_id: cur.design_id || null, base_qty: num(cur.base_qty) || 1, base_uom: cur.base_uom, effective_from: cur.effective_from || null, remarks: cur.remarks || null,
+    recipe_no: cur.recipe_no || null, recipe_name: cur.recipe_name, design_id: cur.design_id || null,
+    buyer_id: cur.buyer_id || null, style_id: cur.style_id || null, fabric_id: cur.fabric_id || null, color_id: cur.color_id || null,
+    print_method: cur.print_method || null, workflow_type: cur.workflow_type || 'DIRECT_APPROVAL', approval_reason: cur.approval_reason || null,
+    base_qty: num(cur.base_qty) || 1, base_uom: cur.base_uom, effective_from: cur.effective_from || null, remarks: cur.remarks || null,
     items: cur.items.map((i: any) => ({ trim_id: num(i.trim_id), material_role: i.material_role, basis: i.basis, std_qty: num(i.std_qty), uom_id: num(i.uom_id), per_stock_unit: i.per_stock_unit === '' || i.per_stock_unit == null ? null : num(i.per_stock_unit), loss_pct: num(i.loss_pct), remarks: i.remarks || null })),
   });
   const act = async (fn: () => Promise<any>, msg: string) => {
@@ -402,6 +417,17 @@ function RecipeEditor({ kind, row, onClose, onSaved }: { kind: Kind; row: any; o
             options={(designs.data ?? []).map((x: any) => ({ value: x.id, label: `${x.design_code} v${x.version_no}${x.total_stitches ? ` · ${qty(x.total_stitches, 0)} st` : ''}` }))} />
           <Input label="Base qty (per-base lines)" type="number" disabled={ro} value={cur.base_qty} onChange={(e) => set({ base_qty: e.target.value })} />
           <Select label="Base UOM" disabled={ro} value={cur.base_uom} onChange={(e) => set({ base_uom: e.target.value })} options={['PCS', 'KG', 'MTR'].map((u) => ({ value: u, label: u }))} />
+          {kind === 'PRINTING' && <>
+            <Select label="Buyer (repeat lookup)" disabled={ro} value={cur.buyer_id} placeholder="— any —" onChange={(e) => set({ buyer_id: e.target.value })} options={toOptions(buyers.data)} />
+            <Select label="Style" disabled={ro} value={cur.style_id} placeholder="— any —" onChange={(e) => set({ style_id: e.target.value })} options={toOptions(styles.data)} />
+            <Select label="Fabric" disabled={ro} value={cur.fabric_id} placeholder="— any —" onChange={(e) => set({ fabric_id: e.target.value })} options={toOptions(fabrics.data)} />
+            <Select label="Colour" disabled={ro} value={cur.color_id} placeholder="— any —" onChange={(e) => set({ color_id: e.target.value })} options={toOptions(colors.data)} />
+            <Select label="Print method" disabled={ro} value={cur.print_method} onChange={(e) => set({ print_method: e.target.value })}
+              options={['SCREEN', 'PUFF', 'FOIL', 'DISCHARGE', 'DTG', 'ROTARY', 'DTF', 'HEAT_TRANSFER', 'SUBLIMATION'].map((m) => ({ value: m, label: human(m) }))} />
+            <Select label="Approval workflow" disabled={ro} value={cur.workflow_type} onChange={(e) => set({ workflow_type: e.target.value })}
+              options={[{ value: 'DIRECT_APPROVAL', label: 'Direct Production Approval' }, { value: 'LAB_TRIAL', label: 'Lab Trial Required' }]} />
+            <Input label="Approval / repeat reason" className="sm:col-span-2" disabled={ro} value={cur.approval_reason} onChange={(e) => set({ approval_reason: e.target.value })} />
+          </>}
           <Input label="Remarks" className="sm:col-span-2 lg:col-span-4" disabled={ro} value={cur.remarks} onChange={(e) => set({ remarks: e.target.value })} />
         </FormSection>
         <Section title="Materials" actions={!ro && <Button size="sm" variant="secondary" id="mp-recipe-add-line" onClick={() => set({ items: [...cur.items, blank()] })}><Plus size={12} className="mr-1 inline" />Add material</Button>}>
@@ -437,6 +463,24 @@ function RecipeEditor({ kind, row, onClose, onSaved }: { kind: Kind; row: any; o
             <p className="mt-2 text-caption text-ink-secondary">Materials are trims items (types Thread, Backing, Topping … / Dye, Pigment, Binder, Chemical). When the recipe UOM differs from the stock UOM, give how many recipe units are in one stock unit (e.g. 5000 MTR per CONE) — KG→GM etc. come from the UOM master.</p>
           </div>
         </Section>
+        {row.id && kind === 'PRINTING' && cur.workflow_type === 'LAB_TRIAL' && (
+          <Section title={`Lab Trials (Status: ${r0.trial_status || 'NONE'})`}>
+            <div className="grid grid-cols-2 gap-2 sm:grid-cols-6">
+              <Input label="Trial date" type="date" value={trial.trial_date} onChange={(e) => setTrial({ ...trial, trial_date: e.target.value })} />
+              <Input label="Qty (KG)" type="number" value={trial.trial_qty} onChange={(e) => setTrial({ ...trial, trial_qty: e.target.value })} />
+              <Input label="Operator" value={trial.operator_name} onChange={(e) => setTrial({ ...trial, operator_name: e.target.value })} />
+              <Input label="Shade match" value={trial.shade_match} onChange={(e) => setTrial({ ...trial, shade_match: e.target.value })} />
+              <Select label="Result" value={trial.result} onChange={(e) => setTrial({ ...trial, result: e.target.value })}
+                options={['PASS', 'FAIL', 'PENDING'].map((x) => ({ value: x, label: x }))} />
+              <div className="flex items-end"><Button size="sm" loading={busy} onClick={() => act(() => api.post(`${BASE[kind]}/recipes/${row.id}/trials`, { ...trial, trial_qty: num(trial.trial_qty) || 1 }), 'Lab trial recorded')}>Record Trial</Button></div>
+            </div>
+            {(r0.trials ?? []).length > 0 && <div className="mt-2"><MiniTable rows={r0.trials} cols={[
+              { h: 'Trial No', r: (t: any) => t.trial_no }, { h: 'Date', r: (t: any) => fmtDate(t.trial_date) },
+              { h: 'Qty', right: true, r: (t: any) => qty(t.trial_qty, 3) }, { h: 'Shade', r: (t: any) => t.shade_match || '—' },
+              { h: 'Result', r: (t: any) => <Badge tone={t.result === 'PASS' ? 'green' : t.result === 'FAIL' ? 'red' : 'amber'}>{t.result}</Badge> },
+            ]} /></div>}
+          </Section>
+        )}
         {row.id && <Section title="Standard requirement calculator">
           <div className="flex items-end gap-2">
             <Input label="Production qty" type="number" id="mp-recipe-calc-qty" value={calc.qty} onChange={(e) => setCalc({ ...calc, qty: e.target.value })} />

@@ -12,7 +12,7 @@ export const MACHINE_TYPES: Record<Kind, string[]> = {
 };
 export const ROLES: Record<Kind, string[]> = {
   EMBROIDERY: ['THREAD', 'BOBBIN', 'BACKING', 'TOPPING', 'ADHESIVE', 'OTHER'],
-  PRINTING: ['DYE', 'PIGMENT', 'CHEMICAL', 'BINDER', 'INK', 'OTHER'],
+  PRINTING: ['DYE', 'PIGMENT', 'INK', 'BINDER', 'THICKENER', 'FIXER', 'CATALYST', 'AUXILIARY', 'BASE', 'CHEMICAL', 'OTHER'],
 };
 /** Recipe role a trims type suggests. */
 export const ROLE_OF_TYPE: Record<string, string> = {
