@@ -56,7 +56,7 @@ export async function renderFabricProcessDcPdf(o: {
         roll: r.roll_no || '-', lot: r.lot_no || '',
         fab: r.fabric_name || '-',
         fc: r.fabric_color || '', dc: (dyeing ? r.color_name : (r.color_name || r.fabric_color)) || '',
-        gsm: r.gsm != null && r.gsm !== '' ? String(r.gsm) : '', dia: r.print_knitting_dia || r.knitting_dia || r.dia || '',
+        gsm: r.gsm != null && r.gsm !== '' ? String(r.gsm) : '', dia: r.print_knitting_dia || r.knitting_dia || '',
         kg: kg(n(r.weight_kg)),
       }));
     });

@@ -276,14 +276,15 @@ async function writeOutwardRolls(tx: Tx, req: Request, fpoId: number, fpo: any, 
     const dyeing = isDyeing(fpo.sub_process);
     const colour = r.color_name || fpo.color_name || (dyeing && !fpo.is_reprocess ? null : fr.color_name) || null;
     if (dyeing && issue && !colour) throw BadRequest(`Roll ${fr.roll_no}: enter the dye colour`);
-    const outDia = fr.knitting_dia ?? fr.dia ?? null;
+    const finDia = fr.finishing_dia ?? fr.dia ?? null;
+    const knitDia = fr.knitting_dia ?? null;
     await txExecute(tx,
       `INSERT INTO trx_fabric_process_roll_in (fpo_id, fabric_roll_id, roll_no, lot_no, weight_kg, meters, warehouse_id,
          so_id, io_no, buyer_po_no, style_id, fabric_id, color_name, fabric_color, gsm, dia, knitting_dia, status)
        VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
       [fpoId, fr.id, fr.roll_no, fr.lot_no ?? null, r3(r.weight_kg), meters, fr.warehouse_id ?? null,
        job?.id ?? null, job?.io_no ?? null, job?.buyer_po_no ?? null, job?.style_id ?? null, fr.fabric_id ?? null,
-       colour, fabricColor, fr.gsm ?? null, outDia, outDia, issue ? 'AT_VENDOR' : 'DRAFT']);
+       colour, fabricColor, fr.gsm ?? null, finDia, knitDia, issue ? 'AT_VENDOR' : 'DRAFT']);
     total += r.weight_kg;
     if (issue) {
       await txExecute(tx, 'UPDATE trx_fabric_roll SET issued_kg = COALESCE(issued_kg, 0) + ? WHERE id = ?', [r3(r.weight_kg), fr.id]);
@@ -394,8 +395,8 @@ fabricProcessingRouter.get(['/fabric-process/outward/:id', '/fabric-processing/o
   if (!o) throw NotFound('Process DC not found');
   const rolls = await query<any>(
     `SELECT ri.*, st.style_code, fb.fabric_name, fr.process_state AS source_state,
-            COALESCE(ri.knitting_dia, fr.knitting_dia, ri.dia, fr.dia) AS knitting_dia,
-            fr.finishing_dia,
+            COALESCE(ri.knitting_dia, fr.knitting_dia) AS knitting_dia,
+            COALESCE(fr.finishing_dia, ri.dia, fr.dia) AS finishing_dia,
             GREATEST(0, ROUND(ri.weight_kg - ri.good_kg - ri.reject_kg - ri.loss_kg, 3)) AS balance_kg
        FROM trx_fabric_process_roll_in ri
        LEFT JOIN mst_style st ON st.id = ri.style_id
@@ -426,7 +427,7 @@ fabricProcessingRouter.get('/fabric-process/outward/:id/print', requirePermissio
   if (!dc) throw NotFound('Process DC not found');
   const rolls = await query<any>(
     `SELECT ri.*, st.style_code, fb.fabric_name,
-            COALESCE(ri.knitting_dia, fr.knitting_dia, ri.dia, fr.dia) AS print_knitting_dia
+            COALESCE(ri.knitting_dia, fr.knitting_dia) AS print_knitting_dia
        FROM trx_fabric_process_roll_in ri
        LEFT JOIN mst_style st ON st.id = ri.style_id
        LEFT JOIN mst_fabric fb ON fb.id = ri.fabric_id
@@ -744,22 +745,22 @@ async function postInward(tx: Tx, req: Request, body: InwardBody, existing?: { i
     let goodRollId: number | null = null;
     let rejectRollId: number | null = null;
     const outNo = await allocRollNo(tx, cid, l.output_roll_no || `${inwardNo}-${String(++seq).padStart(2, '0')}`, l.output_roll_no ? `${inwardNo}/${l.output_roll_no}` : null);
-    const knitDia = l.dia ?? ri.knitting_dia ?? src?.knitting_dia ?? ri.dia ?? null;
-    const finDia = src?.finishing_dia ?? null;
+    const finDia = l.dia ?? src?.finishing_dia ?? ri.dia ?? null;
+    const knitDia = ri.knitting_dia ?? src?.knitting_dia ?? null;
     if (l.good_kg > 0) {
       // GSM / Dia / meter of the processed roll: target = the GSM entered on the GRN (finished GSM) else the input roll's;
       // a measured meter gives the actual GSM. Recorded with the variance (the process QC decides hold / reject).
       const c = await calcRollFor(cid, {
         fabric_id: ri.fabric_id ?? src?.fabric_id ?? null, weight_kg: r3(l.good_kg), on: body.inward_date,
         target_gsm: Number.parseFloat(String(l.gsm ?? '')) || Number(src?.target_gsm) || Number.parseFloat(String(ri.gsm ?? '')) || null,
-        dia: knitDia, fabric_form: src?.fabric_form ?? null, actual_meters: l.meters || null,
+        dia: finDia, fabric_form: src?.fabric_form ?? null, actual_meters: l.meters || null,
       }, tx);
       const fr = await txExecute(tx,
         `INSERT INTO trx_fabric_roll (company_id, grn_id, grn_line_id, fabric_id, roll_no, lot_no, meters, weight_kg, gsm, dia, knitting_dia, finishing_dia, shade,
            warehouse_id, qc_status, stock_status, remarks, process_state, color_name, source_fpo_id, so_id, parent_roll_id, original_weight_kg, ${ROLL_CALC_COLS})
          VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
         [cid, grnId, glId, ri.fabric_id ?? src?.fabric_id ?? null, outNo, src?.lot_no ?? null, c.meters ?? (l.meters || null), r3(l.good_kg),
-         Number.parseInt(String(l.gsm ?? ri.gsm ?? ''), 10) || null, knitDia, knitDia, finDia, l.shade_no ?? o.shade_code ?? colour,
+         Number.parseInt(String(l.gsm ?? ri.gsm ?? ''), 10) || null, finDia, knitDia, finDia, l.shade_no ?? o.shade_code ?? colour,
          body.warehouse_id, l.qc_status, l.qc_status === 'ACCEPTED' ? 'AVAILABLE' : 'RESERVED', `${pt.name} on ${o.fpo_no}`,
          pt.output_state, colour, o.id, ri.so_id ?? null, ri.fabric_roll_id ?? null, r3(l.good_kg), ...rollCalcVals(c)]);
       goodRollId = Number(fr.insertId);
@@ -774,7 +775,7 @@ async function postInward(tx: Tx, req: Request, body: InwardBody, existing?: { i
            warehouse_id, qc_status, stock_status, remarks, process_state, color_name, source_fpo_id, so_id, parent_roll_id, original_weight_kg)
          VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,'REJECTED','RESERVED',?,'RETURNED',?,?,?,?,?)`,
         [cid, grnId, glId, ri.fabric_id ?? null, rejNo, src?.lot_no ?? null, null, r3(l.reject_kg),
-         Number.parseInt(String(l.gsm ?? ri.gsm ?? ''), 10) || null, knitDia, knitDia, finDia, colour,
+         Number.parseInt(String(l.gsm ?? ri.gsm ?? ''), 10) || null, finDia, knitDia, finDia, colour,
          rejectWh, `Reject: ${l.reject_reason}`, colour, o.id, ri.so_id ?? null, ri.fabric_roll_id ?? null, r3(l.reject_kg)]);
       rejectRollId = Number(rr.insertId);
       await history(tx, req, { roll_id: rejectRollId, roll_no: rejNo, event: 'REJECT', ref_type: 'FPI', ref_id: inwardId, ref_no: inwardNo,
@@ -789,7 +790,7 @@ async function postInward(tx: Tx, req: Request, body: InwardBody, existing?: { i
          dia, knitting_dia, gsm, meters, weight_kg, input_kg, reject_kg, loss_kg, color_name, shade_no, reject_reason, qc_status, fabric_roll_id, reject_roll_id, grn_id, party_dc_no)
        VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
       [cid, o.id, inwardId, ri.id, ri.so_id ?? null, outNo, src?.lot_no ?? outNo, ri.io_no || 'STOCK', ri.style_id ?? null, ri.fabric_id ?? null, body.inward_date,
-       knitDia, knitDia, l.gsm ?? ri.gsm ?? null, l.meters, r3(l.good_kg), r3(l.good_kg + l.reject_kg + l.loss_kg), r3(l.reject_kg), r3(l.loss_kg),
+       finDia, knitDia, l.gsm ?? ri.gsm ?? null, l.meters, r3(l.good_kg), r3(l.good_kg + l.reject_kg + l.loss_kg), r3(l.reject_kg), r3(l.loss_kg),
        colour, l.shade_no ?? null, l.reject_reason ?? null, l.qc_status, goodRollId, rejectRollId, grnId, body.challan_no ?? null]);
     // GRN line totals
     await txExecute(tx,

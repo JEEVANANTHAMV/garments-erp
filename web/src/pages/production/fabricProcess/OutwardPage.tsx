@@ -22,7 +22,7 @@ import { RollMixWarning } from '../../procurement/RollActions';
  */
 interface DcRow {
   fabric_roll_id: number; roll_no: string; lot_no: string | null; fabric_name: string; so_id: number | null; io_no: string | null;
-  buyer_po_no: string | null; style_code: string | null; color_name: string; fabric_color: string; gsm: string | number | null; dia: string | null;
+  buyer_po_no: string | null; style_code: string | null; color_name: string; fabric_color: string; gsm: string | number | null; dia: string | null; knitting_dia: string | null;
   available_kg: number; weight_kg: number; meters: number;
 }
 
@@ -113,7 +113,7 @@ function OutwardEditor({ id, onBack, onOpen }: { id: number | null; onBack: () =
       target_dia: d.target_dia ?? '', target_gsm: d.target_gsm ?? '', expected_return_date: d.expected_return_date ? String(d.expected_return_date).slice(0, 10) : '', remarks: d.remarks ?? '' });
     setQuote({ quotation_id: d.quotation_id ? String(d.quotation_id) : '', quotation_line_id: d.quotation_line_id ? String(d.quotation_line_id) : '', rate_per_kg: d.rate_per_kg != null ? String(d.rate_per_kg) : '' });
     setRows((d.rolls ?? []).map((r: any) => ({ fabric_roll_id: Number(r.fabric_roll_id), roll_no: r.roll_no, lot_no: r.lot_no, fabric_name: r.fabric_name, so_id: r.so_id, io_no: r.io_no,
-      buyer_po_no: r.buyer_po_no, style_code: r.style_code, color_name: r.color_name ?? '', fabric_color: r.fabric_color ?? '', gsm: r.gsm, dia: r.knitting_dia || r.dia, available_kg: n(r.weight_kg), weight_kg: n(r.weight_kg), meters: n(r.meters) })));
+      buyer_po_no: r.buyer_po_no, style_code: r.style_code, color_name: r.color_name ?? '', fabric_color: r.fabric_color ?? '', gsm: r.gsm, dia: r.finishing_dia || r.dia, knitting_dia: r.knitting_dia ?? null, available_kg: n(r.weight_kg), weight_kg: n(r.weight_kg), meters: n(r.meters) })));
   }, [d]);
 
   const groups = useMemo(() => groupByJob(rows), [rows]);
@@ -127,7 +127,7 @@ function OutwardEditor({ id, onBack, onOpen }: { id: number | null; onBack: () =
           buyer_po_no: job?.buyer_po_no ?? r.buyer_po_no, style_code: job?.styles?.[0]?.style_code ?? r.style_code,
           fabric_color: r.color_name || (r.process_state === 'GREY' ? RAW_COLOUR : ''),
           color_name: dyeing ? quoteColour(quoteDoc, quote.quotation_line_id, job?.job_no ?? r.io_no) : (r.color_name || ''),
-          gsm: r.gsm, dia: (r as any).knitting_dia || r.dia, available_kg: r.balance_kg, weight_kg: kgOf(r), meters: 0 });
+          gsm: r.gsm, dia: (r as any).finishing_dia || r.dia, knitting_dia: (r as any).knitting_dia ?? null, available_kg: r.balance_kg, weight_kg: kgOf(r), meters: 0 });
       }
       return next;
     });
@@ -143,7 +143,7 @@ function OutwardEditor({ id, onBack, onOpen }: { id: number | null; onBack: () =
       const add: DcRow[] = [];
       for (const l of p.lines) for (const r of l.rolls) add.push({ fabric_roll_id: Number(r.id), roll_no: r.roll_no, lot_no: r.lot_no, fabric_name: r.fabric_name, so_id: r.so_id, io_no: r.io_no,
         // fabric colour = the roll as it is (Cora / Raw for knitted fabric); the job's colour (for_colour) only suggests the dye colour
-        buyer_po_no: r.buyer_po_no, style_code: null, color_name: dyeing ? (l.dye_colour ?? r.for_colour ?? '') : (r.color_name ?? ''), fabric_color: r.colour ?? '', gsm: r.gsm, dia: r.knitting_dia || r.dia,
+        buyer_po_no: r.buyer_po_no, style_code: null, color_name: dyeing ? (l.dye_colour ?? r.for_colour ?? '') : (r.color_name ?? ''), fabric_color: r.colour ?? '', gsm: r.gsm, dia: r.finishing_dia || r.dia, knitting_dia: r.knitting_dia ?? null,
         available_kg: Number(r.available_kg), weight_kg: Number(r.send_kg), meters: 0 });
       if (!add.length) { toast(`${p.quotation_no}: nothing left to send (quoted KG already sent, or the job has no fabric in stock)`, 'warning'); return; }
       setRows((rs) => (replace ? add : [...rs, ...add.filter((a) => !rs.some((r) => r.fabric_roll_id === a.fabric_roll_id))]));
@@ -252,16 +252,16 @@ function OutwardEditor({ id, onBack, onOpen }: { id: number | null; onBack: () =
         <div className="max-h-[55vh] overflow-auto">
           <table className="w-full text-xs">
             <thead className="sticky top-0 z-10 bg-surface-muted text-ink-secondary"><tr>
-              {['#', 'Roll no', 'Lot no', 'Fabric', ...(dyeing ? ['Fabric colour', 'Dye colour'] : ['Colour']), 'GSM', 'Knitting Dia', 'In store KG', 'Qty (KG)', 'Mtr', ''].map((h) => <th key={h} className={`px-2 py-2 ${/KG|Mtr/.test(h) ? 'text-right' : 'text-left'}`}>{h}</th>)}
+              {['#', 'Roll no', 'Lot no', 'Fabric', ...(dyeing ? ['Fabric colour', 'Dye colour'] : ['Colour']), 'GSM', 'Finishing Dia', 'Knitting Dia', 'In store KG', 'Qty (KG)', 'Mtr', ''].map((h) => <th key={h} className={`px-2 py-2 ${/KG|Mtr/.test(h) ? 'text-right' : 'text-left'}`}>{h}</th>)}
             </tr></thead>
             <tbody>
               {groups.map((g) => (
                 <JobGroup key={g.io_no} g={g} editable={editable} dyeing={dyeing} set={set} remove={(rid) => setRows((rs) => rs.filter((r) => r.fabric_roll_id !== rid))} />
               ))}
-              {!rows.length && <tr><td colSpan={dyeing ? 12 : 11} className="px-3 py-10 text-center text-ink-muted">Click “Add Job” to pick a job and its rolls from the store (or scan / import rolls)</td></tr>}
+              {!rows.length && <tr><td colSpan={dyeing ? 13 : 12} className="px-3 py-10 text-center text-ink-muted">Click “Add Job” to pick a job and its rolls from the store (or scan / import rolls)</td></tr>}
             </tbody>
             <tfoot className="sticky bottom-0 bg-surface-header font-bold text-ink">
-              <tr><td colSpan={dyeing ? 9 : 8} className="px-2 py-2 text-right">Total rolls: {rows.length} · jobs: {groups.length}</td><td className="px-2 py-2 text-right tabular-nums">{kg(total)}</td><td colSpan={2} /></tr>
+              <tr><td colSpan={dyeing ? 10 : 9} className="px-2 py-2 text-right">Total rolls: {rows.length} · jobs: {groups.length}</td><td className="px-2 py-2 text-right tabular-nums">{kg(total)}</td><td colSpan={2} /></tr>
             </tfoot>
           </table>
         </div>
@@ -301,7 +301,7 @@ function OutwardEditor({ id, onBack, onOpen }: { id: number | null; onBack: () =
 
 function JobGroup({ g, editable, dyeing, set, remove }: { g: { io_no: string; rows: DcRow[] }; editable: boolean; dyeing: boolean; set: (id: number, p: Partial<DcRow>) => void; remove: (id: number) => void }) {
   const sub = g.rows.reduce((a, r) => a + n(r.weight_kg), 0);
-  const cols = dyeing ? 12 : 11;
+  const cols = dyeing ? 13 : 12;
   return (
     <>
       <tr className="bg-sky-50/70"><td colSpan={cols} className="px-2 py-1.5 text-small font-semibold text-sky-900">Job {g.io_no}{g.rows[0].buyer_po_no ? ` · PO ${g.rows[0].buyer_po_no}` : ''}{g.rows[0].style_code ? ` · Style ${g.rows[0].style_code}` : ''}</td></tr>
@@ -321,6 +321,7 @@ function JobGroup({ g, editable, dyeing, set, remove }: { g: { io_no: string; ro
           ) : <td className="px-2 py-1">{r.color_name || r.fabric_color || '—'}</td>}
           <td className="px-2 py-1">{r.gsm || '—'}</td>
           <td className="px-2 py-1">{r.dia || '—'}</td>
+          <td className="px-2 py-1">{r.knitting_dia || '—'}</td>
           <td className="px-2 py-1 text-right tabular-nums text-ink-secondary">{kg(r.available_kg)}</td>
           <td className="px-2 py-1 text-right">{editable
             ? <>

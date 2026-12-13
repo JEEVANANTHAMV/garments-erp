@@ -4,6 +4,7 @@ import type { Kind } from './mpCalc.js';
 import { mountMasters } from './mpMasters.js';
 import { mountProduction } from './mpProduction.js';
 import { mountReports } from './mpReports.js';
+import { mountScreens } from './mpScreens.js';
 
 /**
  * Embroidery / printing machine output & costing (client developer documents, voice note 13-Oct-2026).
@@ -20,5 +21,6 @@ export function machineProcessRouter(kind: Kind) {
   mountMasters(router, kind);
   mountProduction(router, kind);
   mountReports(router, kind);
+  if (kind === 'PRINTING') mountScreens(router);
   return router;
 }

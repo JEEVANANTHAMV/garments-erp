@@ -22,7 +22,7 @@ export const DC_STAGES: Record<Kind, string[]> = {
 };
 export const ROLES: Record<Kind, [string, ...string[]]> = {
   EMBROIDERY: ['THREAD', 'BOBBIN', 'BACKING', 'TOPPING', 'ADHESIVE', 'OTHER'],
-  PRINTING: ['DYE', 'PIGMENT', 'CHEMICAL', 'BINDER', 'INK', 'OTHER'],
+  PRINTING: ['DYE', 'PIGMENT', 'INK', 'BINDER', 'THICKENER', 'FIXER', 'CATALYST', 'AUXILIARY', 'BASE', 'CHEMICAL', 'OTHER'],
 };
 
 export const has = (req: Request, ...codes: string[]) => !!req.user?.isSuperAdmin || codes.some((c) => req.user!.permissions.has(c));

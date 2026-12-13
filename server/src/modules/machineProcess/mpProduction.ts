@@ -204,9 +204,14 @@ export function mountProduction(router: Router, kind: Kind) {
                 COALESCE(SUM(c.std_total_cost),0) std_total, COALESCE(SUM(c.good_qty),0) good, COALESCE(SUM(c.total_stitches),0) stitches
            FROM trx_mp_costing c JOIN trx_mp_production p ON p.id = c.production_id
           WHERE p.job_id = ? AND p.status = 'APPROVED' AND c.is_final = 1`, [id]);
-      cost = c ? { ...c, cost_per_good: n(c.good) > 0 ? r4(n(c.total) / n(c.good)) : null,
-        cost_per_1000_stitches: n(c.stitches) > 0 ? r4(n(c.total) / n(c.stitches) * 1000) : null,
-        variance: calculateVariance(n(c.total), n(c.std_total)) } : null;
+      const scr = kind === 'PRINTING' ? await queryOne<any>(
+        `SELECT COALESCE(SUM(allocated_cost + reclaim_cost), 0) AS screen_cost FROM trx_prt_screen_issue WHERE job_id = ? AND company_id = ?`, [id, cid]) : null;
+      const screenCost = n(scr?.screen_cost);
+      const totalWithScreen = r4(n(c?.total) + screenCost);
+      cost = c ? { ...c, screen_cost: screenCost, total: totalWithScreen,
+        cost_per_good: n(c.good) > 0 ? r4(totalWithScreen / n(c.good)) : null,
+        cost_per_1000_stitches: n(c.stitches) > 0 ? r4(totalWithScreen / n(c.stitches) * 1000) : null,
+        variance: calculateVariance(totalWithScreen, n(c.std_total)) } : null;
     }
     let dc: any = null;
     if (j.challan_id) {

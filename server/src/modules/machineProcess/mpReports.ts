@@ -154,12 +154,23 @@ export function mountReports(router: Router, kind: Kind) {
               SUM(c.machine_cost) machine, SUM(c.std_machine_cost) std_machine, SUM(c.labour_cost) labour, SUM(c.std_labour_cost) std_labour,
               SUM(c.overhead_cost) overhead, SUM(c.std_overhead_cost) std_overhead, SUM(c.other_cost) other, SUM(c.total_cost) total, SUM(c.std_total_cost) std_total
             ${FROM} WHERE ${w.sql}`, w.params);
+        let screenCost = 0;
+        if (kind === 'PRINTING') {
+          const sc = await queryOne<any>(
+            `SELECT COALESCE(SUM(si.allocated_cost + si.reclaim_cost), 0) v FROM trx_prt_screen_issue si WHERE si.company_id = ?`, [req.user!.companyId]);
+          screenCost = n(sc?.v);
+        }
         const heads: [string, string, string | null][] = [['Material', 'material', 'std_material'], ['Machine', 'machine', 'std_machine'], ['Labour', 'labour', 'std_labour'],
-          ['Overhead', 'overhead', 'std_overhead'], ['Other', 'other', null], ['Total', 'total', 'std_total']];
-        return heads.map(([head, a, s]) => {
+          ['Overhead', 'overhead', 'std_overhead'], ['Other', 'other', null]];
+        const rows = heads.map(([head, a, s]) => {
           const actual = r4(n(r?.[a])); const standard = s ? r4(n(r?.[s])) : 0;
           return { head, standard, actual, variance: r4(actual - standard), variance_pct: standard > 0 ? r2(((actual - standard) / standard) * 100) : null };
         });
+        if (kind === 'PRINTING') rows.push({ head: 'Screen & Mesh', standard: 0, actual: r4(screenCost), variance: r4(screenCost), variance_pct: null });
+        const totActual = r4(n(r?.total) + screenCost);
+        const totStd = r4(n(r?.std_total));
+        rows.push({ head: 'Total', standard: totStd, actual: totActual, variance: r4(totActual - totStd), variance_pct: totStd > 0 ? r2(((totActual - totStd) / totStd) * 100) : null });
+        return rows;
       }
       default: throw BadRequest(`Unknown report "${key}"`);
     }

@@ -664,12 +664,13 @@ knittingDcRouter.post('/knitting-inwards', requirePermission('PROCESS.PRODUCTION
     for (let i = 0; i < body.rolls.length; i++) {
       const r = body.rolls[i];
       const rollNo = await allocRollNo(tx, cid, r.roll_no || `${receiptNo}-${String(i + 1).padStart(2, '0')}`, r.roll_no ? `${receiptNo}/${r.roll_no}` : null);
-      const knitDia = r.dia ?? prog.knitting_dia ?? prog.dia ?? null;
       const finDia = prog.dia ?? null;
+      const knitDia = prog.knitting_dia ?? null;
+      const rollDia = r.dia ?? finDia;
       const c = await calcRollFor(cid, {
         fabric_id: fabricId, weight_kg: r.weight_kg, on: body.receipt_date,
         target_gsm: r.gsm || Number.parseFloat(String(prog.gsm ?? '')) || null, actual_gsm: r.actual_gsm || null,
-        dia: knitDia, fabric_form: prog.fabric_form ?? null, actual_meters: (r.actual_meters ?? r.meters) || null,
+        dia: rollDia, fabric_form: prog.fabric_form ?? null, actual_meters: (r.actual_meters ?? r.meters) || null,
       }, tx, { tol, spec });
       const hold = c.out_of_tolerance;
       const fr = await txExecute(tx,
@@ -679,7 +680,7 @@ knittingDcRouter.post('/knitting-inwards', requirePermission('PROCESS.PRODUCTION
          VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
         [cid, grnId, grnLineId, fabricId, rollNo, lotNo, c.meters, r.weight_kg,
          c.actual_gsm || c.target_gsm ? Math.round(c.actual_gsm ?? c.target_gsm ?? 0) : null,
-         knitDia, knitDia, finDia, r.shade ?? null, body.warehouse_id, hold ? 'HOLD' : 'ACCEPTED', 'AVAILABLE',
+         rollDia, knitDia, finDia, r.shade ?? null, body.warehouse_id, hold ? 'HOLD' : 'ACCEPTED', 'AVAILABLE',
          `Grey from knitting ${prog.program_no}${hold ? ` — QC hold: ${c.reasons.join('; ')}` : ''}`, prog.so_id ?? null, r.weight_kg, ...rollCalcVals(c)]);
       rolls.push({ id: fr.insertId, roll_no: rollNo, weight_kg: r.weight_kg, calc_meters: c.calc_meters, actual_meters: c.actual_meters, meters: c.meters,
         target_gsm: c.target_gsm, actual_gsm: c.actual_gsm, meter_var_pct: c.meter_var_pct, gsm_var_pct: c.gsm_var_pct, qc_status: hold ? 'HOLD' : 'ACCEPTED', hold_reasons: c.reasons });

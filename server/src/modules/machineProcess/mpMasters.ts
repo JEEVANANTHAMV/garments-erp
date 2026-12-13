@@ -224,6 +224,8 @@ export function mountMasters(router: Router, kind: Kind) {
     colors: z.array(z.object({
       needle_no: z.coerce.number().int().min(1).max(100).nullish(), color_name: s.strReq(80), trim_id: s.id(),
       stitches: z.coerce.number().int().min(0).nullish(),
+      screen_required_qty: z.coerce.number().int().min(1).max(50).nullish(),
+      mesh_count: s.nullableStr(40), frame_size: s.nullableStr(60), special_effect: s.nullableStr(80), linked_recipe_id: s.id(),
     })).max(100).default([]),
   }).superRefine((d, ctx) => {
     if (kind === 'EMBROIDERY' && !(n(d.total_stitches) > 0)) ctx.addIssue({ code: 'custom', path: ['total_stitches'], message: 'Total stitches is required for an embroidery design' });
@@ -263,8 +265,11 @@ export function mountMasters(router: Router, kind: Kind) {
     await txExecute(tx, `DELETE FROM mst_mp_design_color WHERE design_id = ?`, [id]);
     let seq = 0;
     for (const c of b.colors) {
-      await txExecute(tx, `INSERT INTO mst_mp_design_color (design_id, seq_no, needle_no, color_name, trim_id, stitches) VALUES (?,?,?,?,?,?)`,
-        [id, ++seq, c.needle_no ?? null, c.color_name, c.trim_id ?? null, c.stitches ?? null]);
+      await txExecute(tx,
+        `INSERT INTO mst_mp_design_color (design_id, seq_no, needle_no, color_name, trim_id, stitches, screen_required_qty, mesh_count, frame_size, special_effect, linked_recipe_id)
+         VALUES (?,?,?,?,?,?,?,?,?,?,?)`,
+        [id, ++seq, c.needle_no ?? null, c.color_name, c.trim_id ?? null, c.stitches ?? null,
+         c.screen_required_qty ?? 1, c.mesh_count ?? null, c.frame_size ?? null, c.special_effect ?? null, c.linked_recipe_id ?? null]);
     }
   }
   const designValues = (b: z.infer<typeof designSchema>) => [b.design_name, b.style_id ?? null, b.buyer_id ?? null, b.file_url ?? null, b.file_name ?? null,
@@ -349,8 +354,8 @@ export function mountMasters(router: Router, kind: Kind) {
            no_of_colors, needle_sequence, hoop_size, std_minutes_per_pc, backing_type, print_type, placement, remarks, created_by)
          SELECT company_id, process_kind, design_code, ?, design_name, style_id, buyer_id, file_url, file_name, total_stitches, no_of_colors, needle_sequence,
                 hoop_size, std_minutes_per_pc, backing_type, print_type, placement, remarks, ? FROM mst_mp_design WHERE id = ?`, [n(mx?.v) + 1, req.user!.id, id]);
-      await txExecute(tx, `INSERT INTO mst_mp_design_color (design_id, seq_no, needle_no, color_name, trim_id, stitches)
-                           SELECT ?, seq_no, needle_no, color_name, trim_id, stitches FROM mst_mp_design_color WHERE design_id = ?`, [r.insertId, id]);
+      await txExecute(tx, `INSERT INTO mst_mp_design_color (design_id, seq_no, needle_no, color_name, trim_id, stitches, screen_required_qty, mesh_count, frame_size, special_effect, linked_recipe_id)
+                           SELECT ?, seq_no, needle_no, color_name, trim_id, stitches, screen_required_qty, mesh_count, frame_size, special_effect, linked_recipe_id FROM mst_mp_design_color WHERE design_id = ?`, [r.insertId, id]);
       await audit(req, 'mst_mp_design', r.insertId, 'INSERT', undefined, { copied_from: id, version_no: n(mx?.v) + 1 }, tx);
       return r.insertId;
     });
@@ -362,8 +367,16 @@ export function mountMasters(router: Router, kind: Kind) {
     recipe_no: s.nullableStr(40),
     recipe_name: s.strReq(150),
     design_id: s.id(),
-    base_qty: z.coerce.number().positive().max(1e7).default(kind === 'PRINTING' ? 100 : 1),
-    base_uom: z.enum(['PCS', 'KG', 'MTR']).default('PCS'),
+    buyer_id: s.id(),
+    style_id: s.id(),
+    fabric_id: s.id(),
+    color_id: s.id(),
+    print_method: s.nullableStr(40),
+    workflow_type: z.enum(['LAB_TRIAL', 'DIRECT_APPROVAL']).default('DIRECT_APPROVAL'),
+    approval_reason: s.nullableStr(255),
+    change_reason: s.nullableStr(255),
+    base_qty: z.coerce.number().positive().max(1e7).default(kind === 'PRINTING' ? 1 : 1),
+    base_uom: z.enum(['PCS', 'KG', 'MTR']).default(kind === 'PRINTING' ? 'KG' : 'PCS'),
     effective_from: s.date(),
     remarks: s.nullableStr(500),
     items: z.array(z.object({
@@ -374,6 +387,8 @@ export function mountMasters(router: Router, kind: Kind) {
       uom_id: s.idReq(),
       per_stock_unit: z.coerce.number().positive().max(1e9).nullish(),
       loss_pct: z.coerce.number().min(0).max(100).default(0),
+      addition_seq: z.coerce.number().int().min(1).max(999).default(10),
+      mixing_instruction: s.nullableStr(255),
       remarks: s.nullableStr(255),
     })).min(1, 'Add at least one material').max(60),
   }).superRefine((r, ctx) => {
@@ -383,15 +398,25 @@ export function mountMasters(router: Router, kind: Kind) {
   const recipeRow = async (cid: number, id: number) => {
     const r = await queryOne<any>(
       `SELECT r.*, d.design_code, d.version_no AS design_version, d.total_stitches, d.status AS design_status, ua.full_name AS approved_by_name,
+              p.party_name AS buyer_name, st.style_code, fb.fabric_name, mc.color_name,
               (SELECT COUNT(*) FROM trx_mp_job j WHERE j.recipe_id = r.id) AS job_count
-         FROM mst_mp_recipe r LEFT JOIN mst_mp_design d ON d.id = r.design_id LEFT JOIN mst_user ua ON ua.id = r.approved_by
+         FROM mst_mp_recipe r
+         LEFT JOIN mst_mp_design d ON d.id = r.design_id
+         LEFT JOIN mst_party p ON p.id = r.buyer_id
+         LEFT JOIN mst_style st ON st.id = r.style_id
+         LEFT JOIN mst_fabric fb ON fb.id = r.fabric_id
+         LEFT JOIN mst_color mc ON mc.id = r.color_id
+         LEFT JOIN mst_user ua ON ua.id = r.approved_by
         WHERE r.id = ? AND r.company_id = ? AND r.process_kind = ?`, [id, cid, kind]);
     if (!r) throw NotFound(`${L} recipe not found`);
     r.items = await query(
       `SELECT i.*, t.trim_code, t.trim_name, t.trim_type, t.std_rate, t.base_uom, u.code AS uom_code, bu.code AS stock_uom_code
          FROM mst_mp_recipe_item i JOIN mst_trim t ON t.id = i.trim_id LEFT JOIN cfg_uom u ON u.id = i.uom_id LEFT JOIN cfg_uom bu ON bu.id = t.base_uom
-        WHERE i.recipe_id = ? ORDER BY i.seq_no, i.id`, [id]);
+        WHERE i.recipe_id = ? ORDER BY i.addition_seq, i.seq_no, i.id`, [id]);
     r.versions = await query(`SELECT id, version_no, status, approved_at FROM mst_mp_recipe WHERE company_id = ? AND process_kind = ? AND recipe_no = ? ORDER BY version_no DESC`, [cid, kind, r.recipe_no]);
+    if (kind === 'PRINTING') {
+      r.trials = await query(`SELECT * FROM trx_prt_lab_trial WHERE recipe_id = ? AND company_id = ? ORDER BY id DESC`, [id, cid]);
+    }
     return r;
   };
 
@@ -411,8 +436,9 @@ export function mountMasters(router: Router, kind: Kind) {
     for (const i of items) {
       seq += 10;
       await txExecute(tx,
-        `INSERT INTO mst_mp_recipe_item (recipe_id, seq_no, trim_id, material_role, basis, std_qty, uom_id, per_stock_unit, loss_pct, remarks) VALUES (?,?,?,?,?,?,?,?,?,?)`,
-        [id, seq, i.trim_id, i.material_role, i.basis, i.std_qty, i.uom_id, i.per_stock_unit, i.loss_pct, i.remarks ?? null]);
+        `INSERT INTO mst_mp_recipe_item (recipe_id, seq_no, addition_seq, trim_id, material_role, basis, std_qty, uom_id, per_stock_unit, loss_pct, remarks, mixing_instruction)
+         VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`,
+        [id, seq, i.addition_seq ?? seq, i.trim_id, i.material_role, i.basis, i.std_qty, i.uom_id, i.per_stock_unit, i.loss_pct, i.remarks ?? null, i.mixing_instruction ?? null]);
     }
   }
 
@@ -422,11 +448,47 @@ export function mountMasters(router: Router, kind: Kind) {
     const params: unknown[] = [cid, kind];
     if (req.query.status) { where.push('r.status = ?'); params.push(String(req.query.status)); }
     if (req.query.design_id) { where.push('(r.design_id = ? OR r.design_id IS NULL)'); params.push(Number(req.query.design_id)); }
+    if (req.query.buyer_id) { where.push('r.buyer_id = ?'); params.push(Number(req.query.buyer_id)); }
+    if (req.query.style_id) { where.push('r.style_id = ?'); params.push(Number(req.query.style_id)); }
+    if (req.query.fabric_id) { where.push('r.fabric_id = ?'); params.push(Number(req.query.fabric_id)); }
+    if (req.query.color_id) { where.push('r.color_id = ?'); params.push(Number(req.query.color_id)); }
     if (req.query.q) { where.push('(r.recipe_no LIKE ? OR r.recipe_name LIKE ?)'); params.push(`%${req.query.q}%`, `%${req.query.q}%`); }
     const rows = await query(
-      `SELECT r.*, d.design_code, d.version_no AS design_version, (SELECT COUNT(*) FROM mst_mp_recipe_item i WHERE i.recipe_id = r.id) AS item_count
-         FROM mst_mp_recipe r LEFT JOIN mst_mp_design d ON d.id = r.design_id
+      `SELECT r.*, d.design_code, d.version_no AS design_version,
+              p.party_name AS buyer_name, st.style_code, fb.fabric_name, mc.color_name,
+              (SELECT COUNT(*) FROM mst_mp_recipe_item i WHERE i.recipe_id = r.id) AS item_count,
+              (SELECT COUNT(*) FROM trx_mp_job j WHERE j.recipe_id = r.id) AS used_count,
+              (SELECT MAX(j.job_date) FROM trx_mp_job j WHERE j.recipe_id = r.id) AS last_used_date
+         FROM mst_mp_recipe r
+         LEFT JOIN mst_mp_design d ON d.id = r.design_id
+         LEFT JOIN mst_party p ON p.id = r.buyer_id
+         LEFT JOIN mst_style st ON st.id = r.style_id
+         LEFT JOIN mst_fabric fb ON fb.id = r.fabric_id
+         LEFT JOIN mst_color mc ON mc.id = r.color_id
         WHERE ${where.join(' AND ')} ORDER BY r.recipe_no, r.version_no DESC LIMIT 1000`, params);
+    res.json({ data: rows });
+  }));
+
+  /** Repeat-order recipe lookup by Buyer + Style + Fabric + Colour + Print Method (returns Approved versions only). */
+  router.get('/recipes/lookup', requirePermission(P('VIEW')), ah(async (req, res) => {
+    const cid = req.user!.companyId;
+    const where = ['r.company_id = ?', 'r.process_kind = ?', "r.status = 'APPROVED'"];
+    const params: unknown[] = [cid, kind];
+    if (req.query.buyer_id) { where.push('r.buyer_id = ?'); params.push(Number(req.query.buyer_id)); }
+    if (req.query.style_id) { where.push('r.style_id = ?'); params.push(Number(req.query.style_id)); }
+    if (req.query.fabric_id) { where.push('r.fabric_id = ?'); params.push(Number(req.query.fabric_id)); }
+    if (req.query.color_id) { where.push('r.color_id = ?'); params.push(Number(req.query.color_id)); }
+    if (req.query.print_method) { where.push('(r.print_method = ? OR r.print_method IS NULL)'); params.push(String(req.query.print_method)); }
+    const rows = await query(
+      `SELECT r.*, p.party_name AS buyer_name, st.style_code, fb.fabric_name, mc.color_name,
+              (SELECT COUNT(*) FROM trx_mp_job j WHERE j.recipe_id = r.id) AS used_count,
+              (SELECT MAX(j.job_date) FROM trx_mp_job j WHERE j.recipe_id = r.id) AS last_used_date
+         FROM mst_mp_recipe r
+         LEFT JOIN mst_party p ON p.id = r.buyer_id
+         LEFT JOIN mst_style st ON st.id = r.style_id
+         LEFT JOIN mst_fabric fb ON fb.id = r.fabric_id
+         LEFT JOIN mst_color mc ON mc.id = r.color_id
+        WHERE ${where.join(' AND ')} ORDER BY r.approved_at DESC, r.version_no DESC LIMIT 50`, params);
     res.json({ data: rows });
   }));
   router.get('/recipes/:id', requirePermission(P('VIEW')), ah(async (req, res) => {
@@ -454,9 +516,11 @@ export function mountMasters(router: Router, kind: Kind) {
       const dup = await txQueryOne(tx, `SELECT id FROM mst_mp_recipe WHERE company_id = ? AND process_kind = ? AND recipe_no = ?`, [cid, kind, no]);
       if (dup) throw BadRequest(`Recipe ${no} already exists — open it and make a new version`);
       const r = await txExecute(tx,
-        `INSERT INTO mst_mp_recipe (company_id, process_kind, recipe_no, version_no, recipe_name, design_id, base_qty, base_uom, effective_from, remarks, created_by)
-         VALUES (?,?,?,1,?,?,?,?,?,?,?)`,
-        [cid, kind, no, b.recipe_name, b.design_id ?? null, b.base_qty, b.base_uom, b.effective_from ?? null, b.remarks ?? null, req.user!.id]);
+        `INSERT INTO mst_mp_recipe (company_id, process_kind, recipe_no, version_no, recipe_name, design_id, buyer_id, style_id, fabric_id, color_id, print_method, workflow_type, approval_reason, change_reason, base_qty, base_uom, effective_from, remarks, created_by)
+         VALUES (?,?,?,1,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+        [cid, kind, no, b.recipe_name, b.design_id ?? null, b.buyer_id ?? null, b.style_id ?? null, b.fabric_id ?? null, b.color_id ?? null,
+         b.print_method ?? null, b.workflow_type ?? 'DIRECT_APPROVAL', b.approval_reason ?? null, b.change_reason ?? null,
+         b.base_qty, b.base_uom, b.effective_from ?? null, b.remarks ?? null, req.user!.id]);
       await writeItems(tx, r.insertId, items);
       await audit(req, 'mst_mp_recipe', r.insertId, 'INSERT', undefined, { ...b, recipe_no: no }, tx);
       return r.insertId;
@@ -474,8 +538,10 @@ export function mountMasters(router: Router, kind: Kind) {
       if (!before) throw NotFound(`${L} recipe not found`);
       if (before.status !== 'DRAFT') throw BadRequest(`Recipe ${before.recipe_no} v${before.version_no} is ${before.status} — make a new version to change it`);
       await txExecute(tx,
-        `UPDATE mst_mp_recipe SET recipe_name = ?, design_id = ?, base_qty = ?, base_uom = ?, effective_from = ?, remarks = ?, updated_by = ? WHERE id = ?`,
-        [b.recipe_name, b.design_id ?? null, b.base_qty, b.base_uom, b.effective_from ?? null, b.remarks ?? null, req.user!.id, id]);
+        `UPDATE mst_mp_recipe SET recipe_name = ?, design_id = ?, buyer_id = ?, style_id = ?, fabric_id = ?, color_id = ?, print_method = ?, workflow_type = ?, approval_reason = ?, change_reason = ?, base_qty = ?, base_uom = ?, effective_from = ?, remarks = ?, updated_by = ? WHERE id = ?`,
+        [b.recipe_name, b.design_id ?? null, b.buyer_id ?? null, b.style_id ?? null, b.fabric_id ?? null, b.color_id ?? null,
+         b.print_method ?? null, b.workflow_type ?? 'DIRECT_APPROVAL', b.approval_reason ?? null, b.change_reason ?? null,
+         b.base_qty, b.base_uom, b.effective_from ?? null, b.remarks ?? null, req.user!.id, id]);
       await writeItems(tx, id, items);
       await audit(req, 'mst_mp_recipe', id, 'UPDATE', before, b, tx);
     });
@@ -491,7 +557,11 @@ export function mountMasters(router: Router, kind: Kind) {
       if (r.status !== 'DRAFT') throw BadRequest(`Recipe ${r.recipe_no} v${r.version_no} is already ${r.status}`);
       const items = await txQuery<any>(tx, `SELECT COUNT(*) c FROM mst_mp_recipe_item WHERE recipe_id = ?`, [id]);
       if (!n(items[0]?.c)) throw BadRequest('A recipe needs at least one material');
-      await txExecute(tx, `UPDATE mst_mp_recipe SET status = 'APPROVED', approved_by = ?, approved_at = NOW(), effective_from = COALESCE(effective_from, CURDATE()) WHERE id = ?`, [req.user!.id, id]);
+      if (kind === 'PRINTING' && r.workflow_type === 'LAB_TRIAL' && r.trial_status !== 'PASS') {
+        throw BadRequest('Lab Trial workflow requires a PASS lab trial result before approval');
+      }
+      const reason = req.body?.approval_reason ?? r.approval_reason ?? null;
+      await txExecute(tx, `UPDATE mst_mp_recipe SET status = 'APPROVED', approval_reason = COALESCE(?, approval_reason), approved_by = ?, approved_at = NOW(), effective_from = COALESCE(effective_from, CURDATE()) WHERE id = ?`, [reason, req.user!.id, id]);
       await txExecute(tx, `UPDATE mst_mp_recipe SET status = 'OBSOLETE' WHERE company_id = ? AND process_kind = ? AND recipe_no = ? AND id <> ? AND status = 'APPROVED'`, [cid, kind, r.recipe_no, id]);
       await audit(req, 'mst_mp_recipe', id, 'UPDATE', { status: 'DRAFT' }, { status: 'APPROVED' }, tx);
     });
@@ -519,11 +589,11 @@ export function mountMasters(router: Router, kind: Kind) {
       if (draft) throw BadRequest(`Version ${draft.version_no} of ${r.recipe_no} is still a draft — edit that one`);
       const mx = await txQueryOne<any>(tx, `SELECT MAX(version_no) v FROM mst_mp_recipe WHERE company_id = ? AND process_kind = ? AND recipe_no = ? FOR UPDATE`, [cid, kind, r.recipe_no]);
       const ins = await txExecute(tx,
-        `INSERT INTO mst_mp_recipe (company_id, process_kind, recipe_no, version_no, recipe_name, design_id, base_qty, base_uom, effective_from, remarks, created_by)
-         SELECT company_id, process_kind, recipe_no, ?, recipe_name, design_id, base_qty, base_uom, NULL, remarks, ? FROM mst_mp_recipe WHERE id = ?`, [n(mx?.v) + 1, req.user!.id, id]);
+        `INSERT INTO mst_mp_recipe (company_id, process_kind, recipe_no, version_no, recipe_name, design_id, buyer_id, style_id, fabric_id, color_id, print_method, workflow_type, base_qty, base_uom, effective_from, remarks, created_by)
+         SELECT company_id, process_kind, recipe_no, ?, recipe_name, design_id, buyer_id, style_id, fabric_id, color_id, print_method, workflow_type, base_qty, base_uom, NULL, remarks, ? FROM mst_mp_recipe WHERE id = ?`, [n(mx?.v) + 1, req.user!.id, id]);
       await txExecute(tx,
-        `INSERT INTO mst_mp_recipe_item (recipe_id, seq_no, trim_id, material_role, basis, std_qty, uom_id, per_stock_unit, loss_pct, remarks)
-         SELECT ?, seq_no, trim_id, material_role, basis, std_qty, uom_id, per_stock_unit, loss_pct, remarks FROM mst_mp_recipe_item WHERE recipe_id = ?`, [ins.insertId, id]);
+        `INSERT INTO mst_mp_recipe_item (recipe_id, seq_no, addition_seq, trim_id, material_role, basis, std_qty, uom_id, per_stock_unit, loss_pct, remarks, mixing_instruction)
+         SELECT ?, seq_no, addition_seq, trim_id, material_role, basis, std_qty, uom_id, per_stock_unit, loss_pct, remarks, mixing_instruction FROM mst_mp_recipe_item WHERE recipe_id = ?`, [ins.insertId, id]);
       await audit(req, 'mst_mp_recipe', ins.insertId, 'INSERT', undefined, { copied_from: id, version_no: n(mx?.v) + 1 }, tx);
       return ins.insertId;
     });
@@ -542,4 +612,33 @@ export function mountMasters(router: Router, kind: Kind) {
         ORDER BY (t.trim_type IN (?)) DESC, t.trim_name`, [req.user!.companyId, pref]);
     res.json({ data: rows.map((r) => ({ ...r, preferred: pref.includes(r.trim_type) })) });
   }));
+
+  if (kind === 'PRINTING') {
+    router.post('/recipes/:id/trials', requirePermission(P('MASTER')), ah(async (req, res) => {
+      const cid = req.user!.companyId;
+      const recipeId = Number(req.params.id);
+      const b = z.object({
+        trial_date: dateStr,
+        trial_qty: z.coerce.number().positive().max(1000).default(1),
+        operator_name: s.nullableStr(120),
+        shade_match: s.nullableStr(40),
+        result: z.enum(['PENDING', 'PASS', 'FAIL']).default('PENDING'),
+        actuals_json: z.any().optional(),
+        remarks: s.nullableStr(500),
+      }).parse(req.body);
+      const rec = await queryOne<any>(`SELECT id, recipe_no FROM mst_mp_recipe WHERE id = ? AND company_id = ? AND process_kind = 'PRINTING'`, [recipeId, cid]);
+      if (!rec) throw NotFound('Printing recipe not found');
+      const trialNo = `TRL-${rec.recipe_no}-${Date.now().toString().slice(-4)}`;
+      const r = await execute(
+        `INSERT INTO trx_prt_lab_trial (company_id, recipe_id, trial_no, trial_date, trial_qty, operator_name, actuals_json, shade_match, result, remarks, created_by)
+         VALUES (?,?,?,?,?,?,?,?,?,?,?)`,
+        [cid, recipeId, trialNo, b.trial_date, b.trial_qty, b.operator_name ?? null, b.actuals_json ? JSON.stringify(b.actuals_json) : null, b.shade_match ?? null, b.result, b.remarks ?? null, req.user!.id]);
+      if (b.result !== 'PENDING') {
+        await execute(`UPDATE mst_mp_recipe SET trial_status = ? WHERE id = ?`, [b.result, recipeId]);
+      } else {
+        await execute(`UPDATE mst_mp_recipe SET trial_status = 'PENDING' WHERE id = ? AND trial_status = 'NONE'`, [recipeId]);
+      }
+      res.status(201).json({ data: await queryOne(`SELECT * FROM trx_prt_lab_trial WHERE id = ?`, [r.insertId]) });
+    }));
+  }
 }
