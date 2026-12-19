@@ -10,6 +10,7 @@ import { jobBomRequirement } from '../bom/bom.routes.js';
 import { cellsFor, cellsPlanCut, lineRequirement, type OrderCell } from '../../core/bomRequirement.js';
 import { styleSetParts, SET_PART_RE } from '../style/style.routes.js';
 import { fgStockParts, pk } from '../production/fgReceipt.routes.js';
+import { sizeOrderSql } from '../../core/sizeOrder.js';
 
 export const salesOrderRouter = Router();
 
@@ -103,7 +104,9 @@ const soSchema = z.object({
 /** A confirmed order is protected from casual edits. */
 const LOCKED_STATES = ['APPROVED', 'CLOSED', 'CANCELLED'];
 
-async function loadLines(id: number) {
+/** Lines with their size cells; sizes in the style's own size order (client 19-Dec-2026, core/sizeOrder.ts). */
+async function loadLines(id: number, cid: number) {
+  const ord = await sizeOrderSql(cid, 'k.style_id', 'sz', 'k.size_id');
   const lines = await query<any>(
     `SELECT l.*, st.style_code, st.style_name, c.color_name, c.color_code, l.part_name,
             am.amendment_no
@@ -115,12 +118,13 @@ async function loadLines(id: number) {
 
   for (const l of lines) {
     l.skus = await query(
-      `SELECT ss.*, k.sku_code, k.barcode, k.color_id, k.size_id, c.color_name, sz.size_code, sz.size_label, sz.sort_order
+      `SELECT ss.*, k.sku_code, k.barcode, k.color_id, k.size_id, c.color_name, sz.size_code, sz.size_label,
+              ${ord} AS sort_order, sz.sort_order AS size_sort_order
          FROM trx_sales_order_sku ss
          JOIN mst_style_sku k ON k.id = ss.sku_id
          JOIN mst_color c     ON c.id = k.color_id
          JOIN mst_size sz     ON sz.id = k.size_id
-        WHERE ss.so_line_id = ? ORDER BY sz.sort_order, sz.id`, [l.id]);
+        WHERE ss.so_line_id = ? ORDER BY ${ord}, sz.id`, [l.id]);
   }
   return lines;
 }
@@ -547,12 +551,12 @@ salesOrderRouter.get('/:id', requirePermission('SALES_ORDER.VIEW'), ah(async (re
   if (!so) throw NotFound('Sales order not found');
 
   const [lines, prodOrders, invoices, amendments] = await Promise.all([
-    loadLines(id),
+    loadLines(id, req.user!.companyId),
     query(`SELECT id, po_prod_no, style_id, order_qty, produced_qty, approval_state
              FROM trx_production_order WHERE so_id = ? ORDER BY id`, [id]),
     query(`SELECT id, invoice_no, invoice_date, total_value FROM trx_commercial_invoice
             WHERE so_id = ? ORDER BY id`, [id]),
-    loadAmendments(id),
+    loadAmendments(id, req.user!.companyId),
   ]);
   res.json({ data: { ...so, lines, production_orders: prodOrders, invoices, amendments } });
 }));
@@ -755,8 +759,9 @@ salesOrderRouter.delete('/:id', requirePermission('SALES_ORDER.DELETE'), ah(asyn
 /** Size-wise summary across the whole order — used by the packing screens. */
 salesOrderRouter.get('/:id/size-summary', requirePermission('SALES_ORDER.VIEW'), ah(async (req, res) => {
   const id = Number(req.params.id);
+  const ord = await sizeOrderSql(req.user!.companyId, 'l.style_id', 'sz', 'k.size_id');
   const rows = await query(
-    `SELECT sz.id AS size_id, sz.size_code, sz.size_label, sz.sort_order,
+    `SELECT sz.id AS size_id, sz.size_code, sz.size_label, MIN(${ord}) AS sort_order,
             c.id AS color_id, c.color_name, SUM(ss.qty) AS qty,
             SUM(COALESCE(ss.plan_cut_qty, ss.qty)) AS plan_cut_qty
        FROM trx_sales_order_sku ss
@@ -765,8 +770,8 @@ salesOrderRouter.get('/:id/size-summary', requirePermission('SALES_ORDER.VIEW'),
        JOIN mst_size sz     ON sz.id = k.size_id
        JOIN mst_color c     ON c.id  = k.color_id
       WHERE l.so_id = ?
-      GROUP BY sz.id, sz.size_code, sz.size_label, sz.sort_order, c.id, c.color_name
-      ORDER BY c.color_name, sz.sort_order`, [id]);
+      GROUP BY sz.id, sz.size_code, sz.size_label, c.id, c.color_name
+      ORDER BY c.color_name, MIN(${ord}), sz.id`, [id]);
   res.json({ data: rows });
 }));
 
@@ -787,7 +792,7 @@ salesOrderRouter.get('/:id/size-summary', requirePermission('SALES_ORDER.VIEW'),
 
 const AMENDABLE = ['APPROVED', 'ON_HOLD'];
 
-async function loadAmendments(soId: number) {
+async function loadAmendments(soId: number, cid: number) {
   const heads = await query<any>(
     `SELECT a.*, u.full_name AS created_by_name
        FROM trx_sales_order_amendment a
@@ -795,7 +800,7 @@ async function loadAmendments(soId: number) {
       WHERE a.so_id = ? ORDER BY a.amendment_seq`, [soId]);
   if (!heads.length) return [];
   const lines = await query<any>(
-    `SELECT al.*, st.style_code, c.color_name, sz.size_code, sz.sort_order
+    `SELECT al.*, st.style_code, c.color_name, sz.size_code, ${await sizeOrderSql(cid, 'al.style_id', 'sz', 'al.size_id')} AS sort_order
        FROM trx_sales_order_amendment_line al
        LEFT JOIN mst_style st ON st.id = al.style_id
        LEFT JOIN mst_color c ON c.id = al.color_id
@@ -944,7 +949,7 @@ salesOrderRouter.get('/:id/set-status', requirePermission('SALES_ORDER.VIEW'), a
     }
     const { stock, cut } = byStyle.get(lead.style_id)!;
     const skus = await query<any>(
-      `SELECT sk.so_line_id, sk.qty, k.color_id, k.size_id, c.color_name, sz.size_code, sz.sort_order FROM trx_sales_order_sku sk
+      `SELECT sk.so_line_id, sk.qty, k.color_id, k.size_id, c.color_name, sz.size_code, ${await sizeOrderSql(cid, 'k.style_id', 'sz', 'k.size_id')} AS sort_order FROM trx_sales_order_sku sk
          JOIN mst_style_sku k ON k.id = sk.sku_id JOIN mst_color c ON c.id = k.color_id JOIN mst_size sz ON sz.id = k.size_id
         WHERE sk.so_line_id IN (?)`, [same.flatMap((x) => x.parts.map((p) => p.id))]);
     const colourName = new Map(skus.map((x) => [Number(x.color_id), x.color_name]));
@@ -994,7 +999,7 @@ salesOrderRouter.get('/:id/amendments', requirePermission('SALES_ORDER.VIEW'), a
   const id = Number(req.params.id);
   const so = await queryOne(`SELECT id FROM trx_sales_order WHERE id = ? AND company_id = ?`, [id, req.user!.companyId]);
   if (!so) throw NotFound('Sales order not found');
-  res.json({ data: await loadAmendments(id) });
+  res.json({ data: await loadAmendments(id, req.user!.companyId) });
 }));
 
 salesOrderRouter.post('/:id/amendments', requirePermission('SALES_ORDER.UPDATE'), ah(async (req, res) => {

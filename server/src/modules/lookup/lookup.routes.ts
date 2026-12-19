@@ -3,6 +3,7 @@ import { z } from 'zod';
 import { query } from '../../config/db.js';
 import { ah } from '../../core/asyncHandler.js';
 import { BadRequest, NotFound } from '../../core/errors.js';
+import { sizeOrderSql } from '../../core/sizeOrder.js';
 
 export const lookupRouter = Router();
 
@@ -196,18 +197,22 @@ lookupRouter.get('/statuses/:domain', ah(async (req, res) => {
       WHERE domain = ? AND is_active = 1 ORDER BY sort_order, id`, [domain]) });
 }));
 
-/** SKUs for one style — used by size grids and packing. */
+/**
+ * SKUs for one style — used by size grids and packing. `sort_order` is the size's place on the STYLE's size list
+ * (client 19-Dec-2026: the sales order shows sizes as listed on the style), see core/sizeOrder.ts;
+ * `size_sort_order` keeps the size master's own number.
+ */
 lookupRouter.get('/style-skus/:styleId', ah(async (req, res) => {
   const styleId = z.coerce.number().int().positive().parse(req.params.styleId);
+  const ord = await sizeOrderSql(req.user!.companyId, 'k.style_id', 'sz', 'k.size_id');
   res.json({ data: await query(
     `SELECT k.id, k.sku_code, k.barcode, k.color_id, k.size_id,
-            c.color_name, c.hex_value, sz.size_code, sz.size_label, sz.sort_order
+            c.color_name, c.hex_value, sz.size_code, sz.size_label, ${ord} AS sort_order, sz.sort_order AS size_sort_order
        FROM mst_style_sku k
        JOIN mst_color c ON c.id = k.color_id
        JOIN mst_size sz ON sz.id = k.size_id
-       LEFT JOIN mst_style_size ss ON ss.style_id = k.style_id AND ss.size_id = k.size_id AND ss.is_active = 1
       WHERE k.style_id = ? AND k.is_active = 1
-      ORDER BY c.color_name, COALESCE(ss.sequence_no, 999), sz.sort_order`, [styleId]) });
+      ORDER BY c.color_name, ${ord}, sz.id`, [styleId]) });
 }));
 
 /** Colorways mapped to one style. */

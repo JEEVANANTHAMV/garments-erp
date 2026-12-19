@@ -13,7 +13,8 @@ import { z } from 'zod';
 import { cadBomPreview, applyCadToBom, bomCadYarn } from '../bom/cadBomSync.js';
 import { readMarkerReport } from '../../core/markerReport.js';
 import { resolveSoId } from '../stock/jobStock.routes.js';
-import { isKgUom, partKg, partQtyPerKg, readPartFactor, factorUnitLabel, withPartWeight } from '../../core/partWeight.js';
+import { isKgUom, partKg, partKgWithExcess, partQtyWithExcess, partExcessPct, partQtyPerKg, readPartFactor, factorUnitLabel, withPartWeight } from '../../core/partWeight.js';
+import { sizeOrderSql } from '../../core/sizeOrder.js';
 
 export const cadRouter = Router();
 
@@ -57,14 +58,17 @@ cadRouter.get('/cad-requirements/job-breakdown', requirePermission('PRODUCTION.V
        JOIN mst_color c ON c.id = COALESCE(sk.color_id, sol.color_id)
       WHERE sol.so_id = ? ${q.style_id ? 'AND sol.style_id = ?' : ''} ORDER BY c.color_name`, q.style_id ? [soId, q.style_id] : [soId]);
 
+  // sizes in the style's own size order, as on the sales order (client 19-Dec-2026, core/sizeOrder.ts)
+  const sizeOrd = await sizeOrderSql(cid, 'sk.style_id', 'sz', 'sk.size_id');
   const sizeRows = await query<any>(
-    `SELECT DISTINCT sz.id AS size_id, sz.size_code, sz.size_label, sz.sort_order
+    `SELECT sz.id AS size_id, sz.size_code, sz.size_label, MIN(${sizeOrd}) AS sort_order
        FROM trx_sales_order_line sol
        JOIN trx_sales_order_sku sos ON sos.so_line_id = sol.id
        JOIN mst_style_sku sk ON sk.id = sos.sku_id
        JOIN mst_size sz ON sz.id = sk.size_id
       WHERE sol.so_id = ? ${q.style_id ? 'AND sol.style_id = ?' : ''}
-      ORDER BY sz.sort_order, sz.id`, q.style_id ? [soId, q.style_id] : [soId]);
+      GROUP BY sz.id, sz.size_code, sz.size_label
+      ORDER BY MIN(${sizeOrd}), sz.id`, q.style_id ? [soId, q.style_id] : [soId]);
 
   const skuRows = await query<any>(
     `SELECT c.color_name, sz.size_code, COALESCE(NULLIF(TRIM(sol.part_name), ''), '') AS part_name, MAX(COALESCE(sol.qty_per_set, 1)) AS qps,
@@ -372,6 +376,7 @@ export function buildPurchaseRequirement(specialParts: any, flatKnitSpec: any, f
     source: 'SPECIAL_PART' | 'FLAT_KNIT' | 'FOAM_KHADA'; item_name: string; spec: string | null; color: string | null;
     req_qty: number; req_uom: string; qty_per_kg: number | null;
     kg_factor?: number | null; kg_factor_unit?: string | null; purchase_qty: number; purchase_uom: string;
+    actual_qty?: number; actual_kg?: number | null; excess_pct?: number;
   }[] = [];
   const r3 = (n: number) => Math.round(n * 1000) / 1000;
 
@@ -400,11 +405,12 @@ export function buildPurchaseRequirement(specialParts: any, flatKnitSpec: any, f
 
   for (const sp of Array.isArray(specialParts) ? specialParts : []) {
     if (!sp || typeof sp !== 'object') continue;
-    const qty = Number(sp.total_qty) || 0;
     const uom = String(sp.uom || 'KG').toUpperCase();
     const isKg = isKgUom(uom);
-    // Always recomputed from qty + factor (+ unit) — a client-sent total_kg is ignored.
-    const kg = partKg(sp);
+    // Always recomputed from qty + factor (+ unit) + excess % — a client-sent total_kg is ignored.
+    // Purchase = actual requirement + the row's excess % (client 19-Dec-2026); the cutting sheet issues the actual.
+    const qty = partQtyWithExcess(sp);
+    const kg = partKgWithExcess(sp);
     const { factor, unit } = readPartFactor(sp);
     lines.push({
       source: 'SPECIAL_PART', item_name: sp.part_name || 'Specialized Part',
@@ -414,6 +420,7 @@ export function buildPurchaseRequirement(specialParts: any, flatKnitSpec: any, f
       kg_factor: isKg || !(factor > 0) ? null : factor,
       kg_factor_unit: isKg ? null : factorUnitLabel(unit, uom),
       purchase_qty: kg ?? qty, purchase_uom: kg != null ? 'KG' : uom,
+      actual_qty: Number(sp.total_qty) || 0, actual_kg: partKg(sp), excess_pct: partExcessPct(sp),
     });
   }
 

@@ -14,6 +14,11 @@
  * `qty_per_kg` is still written as the per-kg equivalent for older readers.
  * KG rows are their own weight. A missing / non-positive factor gives null
  * ("set factor") and the row is left out of KG totals.
+ *
+ * Excess % (client 19-Dec-2026): `total_qty` / `total_kg` are the ACTUAL requirement
+ * (consumption x pieces) — that is what the cutting sheet issues. `excess_pct` is added
+ * on top for the fabric program / purchase: total_qty_with_excess, total_kg_with_excess.
+ * Rows saved before the field existed read as 0 % (unchanged figures).
  */
 
 export type PartFactorUnit = 'PER_KG' | 'G_PER';
@@ -25,6 +30,8 @@ export interface PartWeightInput {
   kg_factor_unit?: string | null;
   /** Legacy: MTRS (or PCS) per KG. */
   qty_per_kg?: number | string | null;
+  /** Extra % bought / programmed on top of the actual requirement (0 when absent). */
+  excess_pct?: number | string | null;
 }
 
 export const PART_FACTOR_UNITS: PartFactorUnit[] = ['PER_KG', 'G_PER'];
@@ -77,11 +84,33 @@ export function partKg(row: PartWeightInput): number | null {
   return round3(unit === 'G_PER' ? (qty * factor) / 1000 : qty / factor);
 }
 
+/** Excess % of a row, 0..100 (blank / negative / invalid = 0). */
+export function partExcessPct(row: PartWeightInput): number {
+  const e = Number(row.excess_pct);
+  if (!Number.isFinite(e) || e <= 0) return 0;
+  return Math.min(e, 100);
+}
+
+/** Requirement in the row's own unit (m / pcs / kg) including the excess %. */
+export function partQtyWithExcess(row: PartWeightInput): number {
+  return round3((Number(row.total_qty) || 0) * (1 + partExcessPct(row) / 100));
+}
+
+/** Fabric-program / purchase weight in KG including the excess %, or null when no valid factor. */
+export function partKgWithExcess(row: PartWeightInput): number | null {
+  const kg = partKg(row);
+  if (kg == null) return null;
+  return round3(kg * (1 + partExcessPct(row) / 100));
+}
+
 /** Row with its factor fields normalised and `total_kg` / `qty_per_kg` derived. */
-export function withPartWeight<T extends PartWeightInput>(row: T): T & { total_kg?: number } {
+export function withPartWeight<T extends PartWeightInput>(row: T): T & { total_kg?: number; total_kg_with_excess?: number; total_qty_with_excess?: number } {
   const next: any = { ...row };
+  next.excess_pct = partExcessPct(row);
+  next.total_qty_with_excess = partQtyWithExcess(row);
   if (isKgUom(row.uom)) {
     next.total_kg = partKg(row) ?? undefined;
+    next.total_kg_with_excess = partKgWithExcess(row) ?? undefined;
     return next;
   }
   const { factor, unit } = readPartFactor(row);
@@ -90,5 +119,7 @@ export function withPartWeight<T extends PartWeightInput>(row: T): T & { total_k
   next.qty_per_kg = partQtyPerKg(row) ?? undefined;
   const kg = partKg(row);
   next.total_kg = kg == null ? undefined : kg;
+  const kgx = partKgWithExcess(row);
+  next.total_kg_with_excess = kgx == null ? undefined : kgx;
   return next;
 }

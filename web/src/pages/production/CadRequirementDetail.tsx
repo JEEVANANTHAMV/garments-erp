@@ -4,7 +4,7 @@ import { useQuery } from '@tanstack/react-query';
 import {
   ArrowLeft, Save, Sparkles, CheckCircle2, Plus, Trash2, Cpu,
   Layers, Scissors, Disc, FileCheck,
-  UploadCloud, Copy, Printer, FileSpreadsheet, GitBranch, Clock
+  UploadCloud, Copy, Printer, FileSpreadsheet, GitBranch, Clock, Palette
 } from 'lucide-react';
 import * as XLSX from 'xlsx';
 import { http, ApiError } from '../../lib/api';
@@ -13,8 +13,10 @@ import { useToast } from '../../hooks/useToast';
 import { Input, Select, Badge } from '../../components/ui';
 import { fmtDecimal, fmtNumber, fmtDate, today } from '../../lib/format';
 import {
-  partKg, withPartWeight, readPartFactor, factorUnitLabel, isKgUom, type PartFactorUnit,
+  partKg, partKgWithExcess, partQtyWithExcess, partExcessPct, partQtyUnit, withPartWeight, readPartFactor, factorUnitLabel, isKgUom,
+  type PartFactorUnit,
 } from '../../lib/partWeight';
+import { MasterValueSelect } from '../../components/MasterValueSelect';
 import { createPortal } from 'react-dom';
 import { MarkerFilesPanel, MarkerThumb, type MarkerFile } from './MarkerFilesPanel';
 
@@ -146,8 +148,16 @@ export interface SpecialPartRow {
   kg_factor_unit?: PartFactorUnit;
   /** Per-kg equivalent (derived). Legacy rows carry only this and are read as PER_KG. */
   qty_per_kg?: number;
-  /** Derived purchase weight in KG — see lib/partWeight.ts (recomputed server-side). */
+  /** Derived ACTUAL weight in KG (cutting sheet) — see lib/partWeight.ts (recomputed server-side). */
   total_kg?: number;
+  /** Material picked from the fabric / trim master (client 19-Dec-2026); fabric_type keeps its name for older readers. */
+  material_kind?: 'FABRIC' | 'TRIM';
+  material_id?: number;
+  /** Extra % on top of the actual requirement: in the fabric program / purchase, never on the cutting sheet. */
+  excess_pct?: number;
+  /** Derived: total_qty and total_kg including excess_pct. */
+  total_qty_with_excess?: number;
+  total_kg_with_excess?: number;
   remarks: string;
 }
 
@@ -161,6 +171,14 @@ const COMPONENT_TYPE_LABEL: Record<TrimComponentType, string> = {
 export const specialPartKg = (sp: SpecialPartRow): number | null => partKg(sp);
 
 const withPartKg = (sp: SpecialPartRow): SpecialPartRow => withPartWeight(sp);
+
+/** KG incl. the row's excess % — what the fabric program and purchase carry (client 19-Dec-2026). */
+const specialPartKgWithExcess = (sp: SpecialPartRow): number | null => partKgWithExcess(sp);
+
+/** "267.0 MTRS", "120.0 PCS", "6.00 KG" — a part quantity in its own unit. */
+const partQtyText = (qty: number, uom: string): string =>
+  isKgUom(uom) ? `${fmtDecimal(qty, 2)} KG` : `${fmtDecimal(qty, 1)} ${partQtyUnit(uom) === 'm' ? 'MTRS' : 'PCS'}`;
+const isMtrPart = (sp: SpecialPartRow) => !isKgUom(sp.uom) && partQtyUnit(sp.uom) === 'm';
 
 /** "50 m/kg", "20 g/m" ... for read-only displays; null when not set. */
 const partFactorText = (sp: SpecialPartRow): string | null => {
@@ -906,17 +924,22 @@ export default function CadRequirementDetailPage() {
     const actGarmentCons = avgGarmentCons * (1 - lossPct / 100.0);
 
     const collarYarnKg = (flatKnitSpec.enabled || Number(flatKnitSpec.total_yarn_kg || 0) > 0) ? Number(flatKnitSpec.total_yarn_kg || 0) : 0;
-    const foldingFabricKg = specialParts
-      .filter((p) => isKgUom(p.uom))
-      .reduce((sum, p) => sum + (Number(p.total_qty) || 0), 0);
-    const totalTapesMtrs = specialParts
-      .filter((p) => p.uom === 'MTRS')
-      .reduce((sum, p) => sum + (Number(p.total_qty) || 0), 0);
+    // Foldings / tapes / cords: the ACTUAL figures go to the cutting sheet, the fabric program (and so the grand total,
+    // purchase and BOM) carries each part's excess % on top (client 19-Dec-2026)
+    const r3 = (n: number) => Math.round(n * 1000) / 1000;
+    const kgParts = specialParts.filter((p) => isKgUom(p.uom));
+    const mtrParts = specialParts.filter(isMtrPart);
     // Tapes / cords / PCS items bought by weight: MTRS (or PCS) / qty-per-KG factor
     const nonKgParts = specialParts.filter((p) => !isKgUom(p.uom));
-    const tapesKg = Math.round(nonKgParts.reduce((sum, p) => sum + (specialPartKg(p) || 0), 0) * 1000) / 1000;
+    const cutFoldingKg = r3(kgParts.reduce((sum, p) => sum + (Number(p.total_qty) || 0), 0));
+    const foldingFabricKg = r3(kgParts.reduce((sum, p) => sum + (partKgWithExcess(p) || 0), 0));
+    const cutTapesMtrs = r3(mtrParts.reduce((sum, p) => sum + (Number(p.total_qty) || 0), 0));
+    const totalTapesMtrs = r3(mtrParts.reduce((sum, p) => sum + partQtyWithExcess(p), 0));
+    const cutTapesKg = r3(nonKgParts.reduce((sum, p) => sum + (specialPartKg(p) || 0), 0));
+    const tapesKg = r3(nonKgParts.reduce((sum, p) => sum + (partKgWithExcess(p) || 0), 0));
     const partsMissingKgFactor = nonKgParts.filter((p) => specialPartKg(p) == null && (Number(p.total_qty) || 0) > 0).length;
-    const partsKg = Math.round((collarYarnKg + foldingFabricKg + tapesKg) * 1000) / 1000;
+    const partsKg = r3(collarYarnKg + foldingFabricKg + tapesKg);
+    const cutPartsKg = r3(collarYarnKg + cutFoldingKg + cutTapesKg);
 
     const grandTotalMaterial = isWoven
       ? Math.round(grandFabricMtr * 100) / 100
@@ -928,8 +951,9 @@ export default function CadRequirementDetailPage() {
       ? (isWoven ? avgGarmentCons : grandTotalMaterial / totalOrderPcs)
       : 0;
     // Actual piece weight = average piece weight less the fabric loss % on the fabric part only.
+    // the parts count at their actual weight here — the excess % is a buying allowance, not in the garment
     const actualPieceWt = totalOrderPcs > 0
-      ? (isWoven ? actGarmentCons : actGarmentCons + partsKg / totalOrderPcs)
+      ? (isWoven ? actGarmentCons : actGarmentCons + cutPartsKg / totalOrderPcs)
       : 0;
 
     return {
@@ -948,6 +972,12 @@ export default function CadRequirementDetailPage() {
       totalTapesMtrs,
       tapesKg,
       partsKg,
+      /** actual (no excess) — cutting sheet */
+      cutFoldingKg,
+      cutTapesMtrs,
+      cutTapesKg,
+      cutPartsKg,
+      partsExcessKg: r3(partsKg - cutPartsKg),
       partsMissingKgFactor,
       partsKgPerPc: Math.round(partsKgPerPc * 100000) / 100000,
       avgConsInclParts: Math.round(avgConsInclParts * 100000) / 100000,
@@ -1049,6 +1079,105 @@ export default function CadRequirementDetailPage() {
   const shownOrderQty = !summaryKpis.orderFromMarkers && setInfo ? setInfo.setQty : summaryKpis.totalOrderPcs;
   const shownCutQty = !summaryKpis.orderFromMarkers && setInfo ? setInfo.setQty : summaryKpis.totalCutPcs;
   const unitLabel = setInfo ? 'Sets' : 'Pcs';
+
+  // ---- Specialized parts are worked out colour-wise from the order's colours (client 19-Dec-2026: each garment colour
+  // takes its own folding / tape colour, so CAD calculates every colour separately)
+  const orderColours: string[] = useMemo(
+    () => [...new Set(((jobColours.data ?? []) as any[]).map((c) => String(c.color_name || '').trim()).filter(Boolean))],
+    [jobColours.data],
+  );
+  const upc = (v: unknown) => String(v ?? '').trim().toUpperCase();
+  // order pcs of a colour: the main-fabric markers' order qty of the colour, else the sales order's
+  const colourOrderPcs = useMemo(() => {
+    const out: Record<string, number> = {};
+    const mainFabric = upc(markers[0]?.fabric_type);
+    const cell: Record<string, number> = {};
+    markers.filter((m) => upc(m.fabric_type) === mainFabric).forEach((m) => (m.colorways || []).forEach((cw) => {
+      const c = upc(cw.color_name);
+      if (!c) return;
+      (cw.quantities || []).forEach((q, i) => {
+        const k = `${c}\u0001${upc(m.sizes?.[i] ?? i)}`;
+        cell[k] = Math.max(cell[k] || 0, Number(q) || 0);
+      });
+    }));
+    Object.entries(cell).forEach(([k, q]) => { const c = k.split('\u0001')[0]; out[c] = (out[c] || 0) + q; });
+    for (const cw of (jobBreakdown.data?.colorways ?? []) as any[]) {
+      const c = upc(cw.color_name);
+      if (c && !(out[c] > 0)) out[c] = (cw.quantities || []).reduce((a: number, b: any) => a + (Number(b) || 0), 0);
+    }
+    return out;
+  }, [markers, jobBreakdown.data]);
+  /** pieces a part row is worked out on: its colour's order pcs, else the whole order */
+  const partBasePcs = (colour: string | null | undefined) => colourOrderPcs[upc(colour)] || Number(header.order_qty) || 0;
+  const partQtyFromCons = (sp: SpecialPartRow) => Math.round((Number(sp.consumption_per_pc) || 0) * partBasePcs(sp.color) * 100) / 100;
+
+  /** Patch one part row; recalcQty = total qty again from consumption × the colour's pieces. */
+  const updatePart = (idx: number, patch: Partial<SpecialPartRow>, recalcQty = false) =>
+    setSpecialParts((rows) => rows.map((r, i) => {
+      if (i !== idx) return r;
+      const next = { ...r, ...patch };
+      if (recalcQty && (Number(next.consumption_per_pc) || 0) > 0) next.total_qty = partQtyFromCons(next);
+      return withPartKg(next);
+    }));
+  const blankPart = (color: string): SpecialPartRow => ({
+    part_name: '', fabric_type: '', dia_spec: '', color, consumption_per_pc: 0, uom: 'KG', total_qty: 0, total_kg: 0, excess_pct: 0, remarks: '',
+  });
+  /** "+ Add Specialized Part" adds one row per order colour (one row when the IO has no colours yet). */
+  const addPartRows = () => setSpecialParts((p) => [...p, ...(orderColours.length ? orderColours : ['']).map(blankPart)]);
+  /** Copy a part to every order colour it is not on yet (same part + material); the copy's qty is worked out for its colour. */
+  const splitPartByColour = (idx: number) => {
+    const rows = specialParts;
+    const r = rows[idx];
+    if (!r) return;
+    const key = (x: SpecialPartRow) => `${upc(x.part_name)}|${upc(x.fabric_type)}`;
+    const taken = new Set(rows.filter((x, i) => i !== idx && key(x) === key(r)).map((x) => upc(x.color)));
+    const colours = orderColours.filter((c) => !taken.has(upc(c)));
+    if (!colours.length) { toast('This part already has a row for every order colour', 'info'); return; }
+    const cons = Number(r.consumption_per_pc) || 0;
+    // no consumption (a typed total): the total is shared over the colours by their pieces
+    const pcsSum = colours.reduce((a, c) => a + (colourOrderPcs[upc(c)] || 0), 0);
+    const made = colours.map((c) => withPartKg({
+      ...r,
+      color: c,
+      total_qty: cons > 0
+        ? Math.round(cons * partBasePcs(c) * 100) / 100
+        : Math.round((Number(r.total_qty) || 0) * (pcsSum > 0 ? (colourOrderPcs[upc(c)] || 0) / pcsSum : 1 / colours.length) * 100) / 100,
+    }));
+    setSpecialParts([...rows.slice(0, idx), ...made, ...rows.slice(idx + 1)]);
+    toast(`${r.part_name || 'Part'}: one row per order colour (${colours.join(', ')})`, 'success');
+  };
+  const trimsMaster = useLookup('trims');
+  /** fabric / trim master pick for a part row */
+  const pickPartMaterial = (idx: number, v: string) => {
+    const [kind, rawId] = [v.slice(0, 1), Number(v.slice(2))];
+    if (kind === 'F') {
+      const f: any = (fabrics.data ?? []).find((x: any) => Number(x.id) === rawId);
+      if (!f) return;
+      const gsm = Number(f.gsm_value ?? f.min_gsm) || undefined;
+      updatePart(idx, { fabric_type: String(f.label), material_kind: 'FABRIC', material_id: rawId, ...(gsm ? { gsm } : {}) });
+    } else if (kind === 'T') {
+      const t: any = (trimsMaster.data ?? []).find((x: any) => Number(x.id) === rawId);
+      if (!t) return;
+      const u = upc(t.uom_code);
+      const row = specialParts[idx];
+      // a tape / cord bought in metres becomes a MTRS row (50 m = 1 kg until the factor is set, client 29-Sep-2026)
+      const uomPatch: Partial<SpecialPartRow> = u.startsWith('M') && !u.startsWith('MG')
+        ? { uom: 'MTRS', ...(!(Number(row?.kg_factor) > 0) ? { kg_factor: 50, kg_factor_unit: 'PER_KG' as const } : {}) }
+        : (u === 'PCS' || u === 'NOS' || u === 'PC') ? { uom: 'PCS' } : {};
+      updatePart(idx, { fabric_type: String(t.label), material_kind: 'TRIM', material_id: rawId, gsm: undefined, ...uomPatch });
+    }
+  };
+  /** the material <select> value of a row: the master record, else (an older typed name) the name itself */
+  const partMaterialValue = (sp: SpecialPartRow): string => {
+    if (sp.material_kind && sp.material_id) return `${sp.material_kind === 'TRIM' ? 'T' : 'F'}:${sp.material_id}`;
+    const name = upc(sp.fabric_type);
+    if (!name) return '';
+    const f: any = (fabrics.data ?? []).find((x: any) => upc(x.label) === name);
+    if (f) return `F:${f.id}`;
+    const t: any = (trimsMaster.data ?? []).find((x: any) => upc(x.label) === name);
+    if (t) return `T:${t.id}`;
+    return 'L:';
+  };
 
   const syncOrderBreakdownToMarker = () => {
     const b = jobBreakdown.data;
@@ -1636,21 +1765,26 @@ export default function CadRequirementDetailPage() {
                   <th className="py-2.5 px-2">Colour</th>
                   <th className="py-2.5 px-2 text-right">Cons / Pc</th>
                   <th className="py-2.5 px-2 text-right">Total Qty</th>
+                  <th className="py-2.5 px-2 text-right text-sky-900">Total Mtrs</th>
                   <th className="py-2.5 px-3 text-right text-amber-900">Total KG</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-surface-divider text-ink">
+                {/* the ACTUAL quantity — the excess % is for the fabric program / purchase only (client 19-Dec-2026) */}
                 {specialParts.map((sp, idx) => {
                   const kg = specialPartKg(sp);
                   return (
-                    <tr key={idx} className="hover:bg-surface-muted/70">
+                    <tr key={idx} className="hover:bg-surface-muted/70" data-cut-part={idx}>
                       <td className="py-2.5 px-3 font-semibold text-ink">{sp.part_name}</td>
                       <td className="py-2.5 px-3">{sp.fabric_type} {sp.gsm ? `(${sp.gsm} GSM)` : ''}</td>
                       <td className="py-2.5 px-2 tabular-nums text-ink-secondary">{sp.dia_spec || '—'}</td>
                       <td className="py-2.5 px-2 font-semibold text-ink">{sp.color}</td>
                       <td className="py-2.5 px-2 text-right tabular-nums">{fmtDecimal(sp.consumption_per_pc, 3)} {sp.uom}</td>
                       <td className="py-2.5 px-2 text-right tabular-nums font-bold">{fmtDecimal(sp.total_qty, 1)} {sp.uom}</td>
-                      <td className="py-2.5 px-3 text-right tabular-nums font-bold text-amber-900">
+                      <td className="py-2.5 px-2 text-right tabular-nums text-sky-900" data-col="cut-mtrs">
+                        {isMtrPart(sp) ? `${fmtDecimal(sp.total_qty, 1)} MTRS` : '—'}
+                      </td>
+                      <td className="py-2.5 px-3 text-right tabular-nums font-bold text-amber-900" data-col="cut-kg">
                         {kg != null ? `${fmtDecimal(kg, 2)} KG` : '—'}
                       </td>
                     </tr>
@@ -1658,10 +1792,13 @@ export default function CadRequirementDetailPage() {
                 })}
               </tbody>
               <tfoot>
-                <tr className="bg-amber-50/60 font-bold text-amber-950 border-t border-amber-200">
-                  <td colSpan={6} className="py-3 px-3">TOTAL FOLDINGS & SPECIALIZED PARTS</td>
+                <tr className="bg-amber-50/60 font-bold text-amber-950 border-t border-amber-200" id="cut-parts-total">
+                  <td colSpan={6} className="py-3 px-3">TOTAL FOLDINGS & SPECIALIZED PARTS <span className="font-normal text-caption">(actual, without excess)</span></td>
+                  <td className="py-3 px-2 text-right tabular-nums text-sky-900">
+                    {summaryKpis.cutTapesMtrs > 0 ? `${fmtDecimal(summaryKpis.cutTapesMtrs, 1)} MTRS` : '—'}
+                  </td>
                   <td className="py-3 px-3 text-right tabular-nums">
-                    {fmtDecimal(summaryKpis.foldingFabricKg + summaryKpis.tapesKg, 2)} KG
+                    {fmtDecimal(summaryKpis.cutFoldingKg + summaryKpis.cutTapesKg, 2)} KG
                   </td>
                 </tr>
               </tfoot>
@@ -1676,7 +1813,8 @@ export default function CadRequirementDetailPage() {
           const cq = mFp ? cutQtyFor(mFp) : { net_qty: Number(cl.net_qty) || 0, sample_qty: Number(cl.sample_qty) || 0 };
           return s + cq.net_qty + cq.sample_qty;
         }, 0) * 100) / 100;
-        const parts = isWoven ? 0 : summaryKpis.partsKg;
+        // actual parts — the cutting sheet never carries the parts' excess % (client 19-Dec-2026)
+        const parts = isWoven ? 0 : summaryKpis.cutPartsKg;
         return (
           <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-3 rounded-lg bg-indigo-600 text-white font-bold">
             <span className="uppercase tracking-wider text-xs">Grand Total</span>
@@ -2912,7 +3050,8 @@ export default function CadRequirementDetailPage() {
                     <th className="py-2.5 px-2">Colour</th>
                     <th className="py-2.5 px-2 text-right">Pieces / Breakdown</th>
                     <th className="py-2.5 px-2">Unit</th>
-                    <th className="py-2.5 px-3 text-right text-amber-900 font-bold">Total Requirement</th>
+                    <th className="py-2.5 px-2 text-right" title="Actual requirement + excess % (client 19-Dec-2026)">Excess %</th>
+                    <th className="py-2.5 px-3 text-right text-amber-900 font-bold">Total Requirement (incl. excess)</th>
                     <th className="py-2.5 px-3">Procurement Remarks</th>
                   </tr>
                 </thead>
@@ -2935,6 +3074,7 @@ export default function CadRequirementDetailPage() {
                         ))}
                       </td>
                       <td className="py-2.5 px-2 font-bold text-amber-900">KG</td>
+                      <td className="py-2.5 px-2 text-right text-ink-muted">—</td>
                       <td className="py-2.5 px-3 text-right tabular-nums font-bold text-amber-900 text-sm">
                         {fmtDecimal(flatKnitSpec.total_yarn_kg, 2)} KG
                       </td>
@@ -2942,9 +3082,9 @@ export default function CadRequirementDetailPage() {
                     </tr>
                   )}
 
-                  {/* Specialized Parts Rows */}
+                  {/* Specialized Parts Rows — the fabric program carries the excess %; the CUT sheet the actual (client 19-Dec-2026) */}
                   {specialParts.map((sp, idx) => (
-                    <tr key={idx} className="hover:bg-surface-muted/70">
+                    <tr key={idx} className="hover:bg-surface-muted/70" data-fprgm-part={idx}>
                       <td className="py-2.5 px-3 font-semibold text-ink flex items-center gap-1.5">
                         <span className="w-1.5 h-1.5 rounded-full bg-slate-400"></span>
                         <span>{sp.part_name}</span>
@@ -2956,14 +3096,18 @@ export default function CadRequirementDetailPage() {
                         {fmtDecimal(sp.consumption_per_pc, 3)} / pc
                       </td>
                       <td className="py-2.5 px-2 font-bold text-ink">{sp.uom}</td>
+                      <td className="py-2.5 px-2 text-right tabular-nums text-ink-secondary">{partExcessPct(sp) > 0 ? `${fmtDecimal(partExcessPct(sp), 1)}%` : '—'}</td>
                       <td className="py-2.5 px-3 text-right tabular-nums font-bold text-indigo-900 text-sm">
-                        <div>{fmtDecimal(sp.total_qty, 1)} {sp.uom}</div>
+                        <div>{partQtyText(partQtyWithExcess(sp), sp.uom)}</div>
                         {!isKgUom(sp.uom) && (
-                          specialPartKg(sp) != null ? (
-                            <div className="text-amber-900 text-xs">= {fmtDecimal(specialPartKg(sp), 2)} KG <span className="font-normal text-ink-secondary">@ {partFactorText(sp)}</span></div>
+                          specialPartKgWithExcess(sp) != null ? (
+                            <div className="text-amber-900 text-xs">= {fmtDecimal(specialPartKgWithExcess(sp), 2)} KG <span className="font-normal text-ink-secondary">@ {partFactorText(sp)}</span></div>
                           ) : (
                             <div className="text-micro font-normal text-red-600">KG factor not set</div>
                           )
+                        )}
+                        {partExcessPct(sp) > 0 && (
+                          <div className="text-micro font-normal text-ink-muted">actual {partQtyText(Number(sp.total_qty) || 0, sp.uom)}{!isKgUom(sp.uom) && specialPartKg(sp) != null ? ` / ${fmtDecimal(specialPartKg(sp), 2)} KG` : ''}</div>
                         )}
                       </td>
                       <td className="py-2.5 px-3 text-xs text-ink-secondary">{sp.remarks}</td>
@@ -3080,7 +3224,7 @@ export default function CadRequirementDetailPage() {
                 <div className="text-base font-bold text-indigo-900 tabular-nums mt-1">
                   {fmtDecimal(summaryKpis.tapesKg, 2)} <span className="text-xs font-normal text-ink-secondary">KG</span>
                 </div>
-                <div className="text-micro text-ink-muted mt-0.5">{fmtDecimal(summaryKpis.totalTapesMtrs, 1)} MTRS converted</div>
+                <div className="text-micro text-ink-muted mt-0.5">{fmtDecimal(summaryKpis.totalTapesMtrs, 1)} MTRS converted{summaryKpis.partsExcessKg > 0 ? ' · incl. excess' : ''}</div>
               </div>
 
               <div className="p-3 bg-indigo-600 text-white rounded-lg shadow-sm">
@@ -3094,8 +3238,8 @@ export default function CadRequirementDetailPage() {
 
             {summaryKpis.totalTapesMtrs > 0 && (
               <div className="text-xs text-ink-secondary flex items-center justify-between pt-1">
-                <span>Total Tapes & Drawcords Requirement:</span>
-                <span className="font-bold text-ink tabular-nums">
+                <span>Total Tapes & Drawcords Requirement{summaryKpis.partsExcessKg > 0 ? ' (incl. excess %)' : ''}:</span>
+                <span className="font-bold text-ink tabular-nums" id="fprgm-tapes-total">
                   {fmtDecimal(summaryKpis.totalTapesMtrs, 1)} MTRS = {fmtDecimal(summaryKpis.tapesKg, 2)} KG (Twill Tape & Tube Rope)
                 </span>
               </div>
@@ -3545,8 +3689,9 @@ export default function CadRequirementDetailPage() {
             </div>
           </div>
 
-          {/* Card 2: Specialized Parts, Tapes, Foldings & Accessories */}
-          <div className="bg-white rounded-xl border border-surface-border/80 shadow-sm p-4 space-y-4">
+          {/* Card 2: Specialized Parts, Tapes, Foldings & Accessories — part name & material from the masters, colour from
+              the order, colour-wise rows, excess % on top of the actual (client 19-Dec-2026) */}
+          <div className="bg-white rounded-xl border border-surface-border/80 shadow-sm p-4 space-y-4" id="cad-special-parts">
             <div className="flex items-center justify-between pb-3 border-b border-surface-divider">
               <div>
                 <h2 className="text-sm font-bold text-ink uppercase tracking-wider flex items-center gap-1.5">
@@ -3554,32 +3699,19 @@ export default function CadRequirementDetailPage() {
                   <span>Specialized Parts, Foldings, Tapes & Cords Indent</span>
                 </h2>
                 <p className="text-xs text-ink-secondary">
-                  Requirements for Zip Folding, 10mm Twill Tape, 15mm Draw Cord, and Back Neck Tape (BNT) — MTRS / PCS items are converted to KG for purchase via the weight factor (m per kg or g per m)
+                  Part name and material come from the masters, colours from the order (one row per colour). MTRS / PCS items convert to KG through the weight factor.
+                  Excess % is added for the Fabric Program and purchase only; the cutting sheet issues the actual quantity.
                 </p>
               </div>
               <button
                 type="button"
-                onClick={() =>
-                  setSpecialParts((p) => [
-                    ...p,
-                    {
-                      part_name: 'New Specialized Part',
-                      fabric_type: 'Single Jersey',
-                      gsm: 160,
-                      dia_spec: 'DIA-ANY (TUBE)',
-                      color: 'NAVY',
-                      consumption_per_pc: 0.01,
-                      uom: 'KG',
-                      total_qty: 10,
-                      total_kg: 10,
-                      remarks: '',
-                    },
-                  ])
-                }
+                id="cad-add-special-part"
+                onClick={addPartRows}
+                title={orderColours.length ? `Adds one row for each order colour: ${orderColours.join(', ')}` : 'Pick the IO number to get the order colours'}
                 className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium rounded-lg border border-surface-input bg-white hover:bg-surface-muted text-ink"
               >
                 <Plus size={13} />
-                <span>Add Specialized Part</span>
+                <span>Add Specialized Part{orderColours.length > 1 ? ` (${orderColours.length} colours)` : ''}</span>
               </button>
             </div>
 
@@ -3587,103 +3719,111 @@ export default function CadRequirementDetailPage() {
               <table className="w-full text-left text-xs border-collapse">
                 <thead>
                   <tr className="bg-surface-muted text-ink font-bold border-b border-surface-border">
-                    <th className="py-2.5 px-3">Part Name</th>
-                    <th className="py-2.5 px-3">Fabric / Material Spec</th>
+                    <th className="py-2.5 px-2">Part Name</th>
+                    <th className="py-2.5 px-2">Fabric / Material</th>
                     <th className="py-2.5 px-2">Dia / Form</th>
-                    <th className="py-2.5 px-2">Color</th>
+                    <th className="py-2.5 px-2">Colour</th>
                     <th className="py-2.5 px-2 text-right">Cons / Pc</th>
                     <th className="py-2.5 px-2">Unit</th>
-                    <th className="py-2.5 px-2 text-right">Total Qty</th>
+                    <th className="py-2.5 px-2 text-right" title="Actual requirement in the row's unit = consumption × the colour's order pieces">Total Qty</th>
                     <th className="py-2.5 px-2 text-right" title="Weight factor for MTRS / PCS rows: m (or pcs) per kg, e.g. draw cord 290 m ÷ 50 m/kg = 5.8 kg — or g per m (or per pc) from the supplier spec, e.g. 290 m × 20 g/m = 5.8 kg">Weight Factor</th>
-                    <th className="py-2.5 px-2 text-right text-amber-900">Total KG</th>
-                    <th className="py-2.5 px-3">Remarks / Formula</th>
-                    <th className="py-2.5 px-2 text-center">Del</th>
+                    <th className="py-2.5 px-2 text-right" title="Actual weight — what the cutting sheet issues">Actual KG</th>
+                    <th className="py-2.5 px-2 text-right" title="Extra % for the Fabric Program and purchase (not on the cutting sheet)">Excess %</th>
+                    <th className="py-2.5 px-2 text-right text-sky-900" title="Metres incl. excess (MTRS rows)">Total Mtrs</th>
+                    <th className="py-2.5 px-2 text-right text-amber-900" title="KG incl. excess — goes to the Fabric Program">Total KG</th>
+                    <th className="py-2.5 px-2">Remarks</th>
+                    <th className="py-2.5 px-2 text-center">Actions</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-surface-divider text-ink">
-                  {specialParts.map((sp, idx) => (
-                    <tr key={idx} className="hover:bg-surface-muted/70">
-                      <td className="py-2 px-3">
-                        <input
-                          type="text"
-                          value={sp.part_name}
-                          onChange={(e) => {
-                            const copy = [...specialParts];
-                            copy[idx].part_name = e.target.value;
-                            setSpecialParts(copy);
-                          }}
-                          className="w-36 text-xs font-semibold border border-surface-input rounded px-2 py-1 bg-white"
-                        />
+                  {specialParts.map((sp, idx) => {
+                    const actualKg = specialPartKg(sp);
+                    const kgX = specialPartKgWithExcess(sp);
+                    const ex = partExcessPct(sp);
+                    const matVal = partMaterialValue(sp);
+                    const colourOnOrder = !sp.color || orderColours.some((c) => upc(c) === upc(sp.color));
+                    return (
+                    <tr key={idx} className="hover:bg-surface-muted/70 align-top" data-part-row={idx}>
+                      <td className="py-2 px-2">
+                        <MasterValueSelect type="CAD_PART" compact id={`sp-part-${idx}`} className="w-40"
+                          value={sp.part_name} onChange={(v) => updatePart(idx, { part_name: v })} />
                       </td>
-                      <td className="py-2 px-3">
-                        <input
-                          type="text"
-                          list="cad-fabrics-master-list"
-                          value={sp.fabric_type}
-                          placeholder="Select fabric or type..."
-                          onChange={(e) => {
-                            const copy = [...specialParts];
-                            copy[idx].fabric_type = e.target.value;
-                            setSpecialParts(copy);
-                          }}
-                          className="w-48 text-xs border border-indigo-200 rounded px-2 py-1 bg-white"
-                        />
+                      <td className="py-2 px-2">
+                        <select
+                          id={`sp-material-${idx}`}
+                          value={matVal}
+                          onChange={(e) => pickPartMaterial(idx, e.target.value)}
+                          className={`w-52 text-xs border rounded px-1.5 py-1 bg-white ${matVal === 'L:' ? 'border-amber-400' : 'border-indigo-200'}`}
+                          title={matVal === 'L:' ? 'Typed earlier and not in the fabric / trim master — pick the master item' : undefined}
+                        >
+                          <option value="">— Select fabric / trim —</option>
+                          {matVal === 'L:' && <option value="L:">{sp.fabric_type} (not in master)</option>}
+                          <optgroup label="Fabrics">
+                            {(fabrics.data ?? []).map((f: any) => (
+                              <option key={`F${f.id}`} value={`F:${f.id}`}>{f.label}{f.gsm_value ? ` · ${f.gsm_value} GSM` : ''}</option>
+                            ))}
+                          </optgroup>
+                          <optgroup label="Trims">
+                            {(trimsMaster.data ?? []).map((t: any) => (
+                              <option key={`T${t.id}`} value={`T:${t.id}`}>{t.label}{t.uom_code ? ` · ${t.uom_code}` : ''}</option>
+                            ))}
+                          </optgroup>
+                        </select>
                       </td>
                       <td className="py-2 px-2">
                         <input
                           type="text"
                           value={sp.dia_spec || ''}
-                          onChange={(e) => {
-                            const copy = [...specialParts];
-                            copy[idx].dia_spec = e.target.value;
-                            setSpecialParts(copy);
-                          }}
+                          onChange={(e) => updatePart(idx, { dia_spec: e.target.value })}
                           placeholder="DIA-ANY (TUBE)"
-                          className="w-28 text-xs tabular-nums border border-surface-input rounded px-1.5 py-1 bg-white"
+                          className="w-24 text-xs tabular-nums border border-surface-input rounded px-1.5 py-1 bg-white"
                         />
                       </td>
                       <td className="py-2 px-2">
-                        <input
-                          type="text"
-                          value={sp.color}
-                          onChange={(e) => {
-                            const copy = [...specialParts];
-                            copy[idx].color = e.target.value;
-                            setSpecialParts(copy);
-                          }}
-                          className="w-20 text-xs border border-surface-input rounded px-1.5 py-1 bg-white"
-                        />
+                        {orderColours.length ? (
+                          <select
+                            id={`sp-colour-${idx}`}
+                            value={colourOnOrder ? (orderColours.find((c) => upc(c) === upc(sp.color)) ?? '') : `__legacy__`}
+                            onChange={(e) => updatePart(idx, { color: e.target.value }, true)}
+                            className={`w-32 text-xs border rounded px-1 py-1 bg-white ${colourOnOrder ? 'border-surface-input' : 'border-amber-400'}`}
+                          >
+                            <option value="">— Colour —</option>
+                            {!colourOnOrder && <option value="__legacy__" disabled>{sp.color} (not on order)</option>}
+                            {orderColours.map((c) => <option key={c} value={c}>{c}</option>)}
+                          </select>
+                        ) : (
+                          <input
+                            type="text"
+                            id={`sp-colour-${idx}`}
+                            value={sp.color}
+                            placeholder="pick IO for colours"
+                            onChange={(e) => updatePart(idx, { color: e.target.value })}
+                            className="w-28 text-xs border border-surface-input rounded px-1.5 py-1 bg-white"
+                          />
+                        )}
+                        {orderColours.length > 0 && (
+                          <div className="text-micro text-ink-muted mt-0.5 tabular-nums">{fmtNumber(partBasePcs(sp.color))} {unitLabel.toLowerCase()}</div>
+                        )}
                       </td>
                       <td className="py-2 px-2 text-right">
                         <input
                           type="number"
                           step="0.001"
+                          id={`sp-cons-${idx}`}
                           value={sp.consumption_per_pc}
-                          onChange={(e) => {
-                            const copy = [...specialParts];
-                            const cVal = parseFloat(e.target.value) || 0;
-                            copy[idx] = withPartKg({
-                              ...copy[idx],
-                              consumption_per_pc: cVal,
-                              total_qty: Math.round(cVal * header.order_qty * 100) / 100,
-                            });
-                            setSpecialParts(copy);
-                          }}
+                          onChange={(e) => updatePart(idx, { consumption_per_pc: parseFloat(e.target.value) || 0 }, true)}
                           className="w-20 text-xs text-right tabular-nums border border-surface-input rounded px-1.5 py-1 bg-white"
                         />
                       </td>
                       <td className="py-2 px-2">
                         <select
+                          id={`sp-uom-${idx}`}
                           value={sp.uom}
-                          onChange={(e) => {
-                            const copy = [...specialParts];
-                            copy[idx] = withPartKg({
-                              ...copy[idx], uom: e.target.value,
-                              // Tapes / cords: 50 m = 1 kg unless a factor is already set (client call 29-Sep-2026)
-                              ...(e.target.value === 'MTRS' && !(Number(copy[idx].kg_factor) > 0) ? { kg_factor: 50, kg_factor_unit: 'PER_KG' as const } : {}),
-                            });
-                            setSpecialParts(copy);
-                          }}
+                          onChange={(e) => updatePart(idx, {
+                            uom: e.target.value,
+                            // Tapes / cords: 50 m = 1 kg unless a factor is already set (client call 29-Sep-2026)
+                            ...(e.target.value === 'MTRS' && !(Number(sp.kg_factor) > 0) ? { kg_factor: 50, kg_factor_unit: 'PER_KG' as const } : {}),
+                          })}
                           className="text-xs font-medium border border-surface-input rounded px-1 py-1 bg-white"
                         >
                           <option value="KG">KG</option>
@@ -3695,14 +3835,12 @@ export default function CadRequirementDetailPage() {
                         <input
                           type="number"
                           step="0.1"
+                          id={`sp-qty-${idx}`}
                           value={sp.total_qty}
-                          onChange={(e) => {
-                            const copy = [...specialParts];
-                            copy[idx] = withPartKg({ ...copy[idx], total_qty: parseFloat(e.target.value) || 0 });
-                            setSpecialParts(copy);
-                          }}
+                          onChange={(e) => updatePart(idx, { total_qty: parseFloat(e.target.value) || 0 })}
                           className="w-20 text-xs text-right tabular-nums font-bold text-indigo-900 border border-surface-input rounded px-1 py-1 bg-white"
                         />
+                        <div className="text-micro font-normal text-ink-muted mt-0.5">{isKgUom(sp.uom) ? 'kg' : partQtyUnit(sp.uom) === 'm' ? 'mtrs' : 'pcs'}</div>
                       </td>
                       <td className="py-2 px-2 text-right">
                         {isKgUom(sp.uom) ? (
@@ -3715,32 +3853,17 @@ export default function CadRequirementDetailPage() {
                                 type="number"
                                 step="0.001"
                                 min="0"
+                                id={`sp-factor-${idx}`}
                                 value={factor > 0 ? factor : ''}
                                 placeholder={unit === 'G_PER' ? 'g' : 'qty'}
-                                onChange={(e) => {
-                                  const copy = [...specialParts];
-                                  copy[idx] = withPartKg({
-                                    ...copy[idx],
-                                    kg_factor: parseFloat(e.target.value) || 0,
-                                    kg_factor_unit: unit,
-                                  });
-                                  setSpecialParts(copy);
-                                }}
+                                onChange={(e) => updatePart(idx, { kg_factor: parseFloat(e.target.value) || 0, kg_factor_unit: unit })}
                                 className={`w-16 text-xs text-right tabular-nums border rounded px-1 py-1 bg-white ${factor > 0 ? 'border-surface-input' : 'border-red-300'}`}
                               />
                               <select
                                 value={unit}
                                 title="Factor unit"
-                                onChange={(e) => {
-                                  // Only the meaning of the entered number changes; nothing is auto-converted
-                                  const copy = [...specialParts];
-                                  copy[idx] = withPartKg({
-                                    ...copy[idx],
-                                    kg_factor: factor,
-                                    kg_factor_unit: e.target.value as PartFactorUnit,
-                                  });
-                                  setSpecialParts(copy);
-                                }}
+                                // Only the meaning of the entered number changes; nothing is auto-converted
+                                onChange={(e) => updatePart(idx, { kg_factor: factor, kg_factor_unit: e.target.value as PartFactorUnit })}
                                 className="text-caption border border-surface-input rounded px-0.5 py-1 bg-white"
                               >
                                 <option value="PER_KG">{factorUnitLabel('PER_KG', sp.uom)}</option>
@@ -3750,24 +3873,53 @@ export default function CadRequirementDetailPage() {
                           );
                         })()}
                       </td>
-                      <td className="py-2 px-2 text-right tabular-nums font-bold text-amber-900 whitespace-nowrap">
-                        {specialPartKg(sp) != null ? `${fmtDecimal(specialPartKg(sp), 2)} KG` : <span className="text-red-500 font-normal">set factor</span>}
+                      <td className="py-2 px-2 text-right tabular-nums text-ink whitespace-nowrap" data-col="actual-kg">
+                        {actualKg != null ? `${fmtDecimal(actualKg, 2)} KG` : <span className="text-red-500">set factor</span>}
                       </td>
-                      <td className="py-2 px-3">
+                      <td className="py-2 px-2 text-right">
+                        <input
+                          type="number"
+                          step="0.5"
+                          min="0"
+                          max="100"
+                          id={`sp-excess-${idx}`}
+                          value={sp.excess_pct ? sp.excess_pct : ''}
+                          placeholder="0"
+                          onChange={(e) => updatePart(idx, { excess_pct: Math.max(0, Math.min(100, parseFloat(e.target.value) || 0)) })}
+                          className="w-14 text-xs text-right tabular-nums border border-surface-input rounded px-1 py-1 bg-white"
+                        />
+                      </td>
+                      <td className="py-2 px-2 text-right tabular-nums font-semibold text-sky-900 whitespace-nowrap" data-col="total-mtrs">
+                        {isMtrPart(sp) ? `${fmtDecimal(partQtyWithExcess(sp), 1)} MTRS`
+                          : !isKgUom(sp.uom) ? `${fmtDecimal(partQtyWithExcess(sp), 1)} PCS` : <span className="text-ink-muted font-normal">—</span>}
+                      </td>
+                      <td className="py-2 px-2 text-right tabular-nums font-bold text-amber-900 whitespace-nowrap" data-col="total-kg">
+                        {kgX != null ? `${fmtDecimal(kgX, 2)} KG` : <span className="text-red-500 font-normal">set factor</span>}
+                        {ex > 0 && actualKg != null && <div className="text-micro font-normal text-ink-muted">+{fmtDecimal(ex, 1)}%</div>}
+                      </td>
+                      <td className="py-2 px-2">
                         <input
                           type="text"
                           value={sp.remarks}
-                          onChange={(e) => {
-                            const copy = [...specialParts];
-                            copy[idx].remarks = e.target.value;
-                            setSpecialParts(copy);
-                          }}
-                          className="w-full text-xs text-ink-secondary border border-surface-input rounded px-2 py-1 bg-white"
+                          onChange={(e) => updatePart(idx, { remarks: e.target.value })}
+                          className="w-32 text-xs text-ink-secondary border border-surface-input rounded px-2 py-1 bg-white"
                         />
                       </td>
-                      <td className="py-2 px-2 text-center">
+                      <td className="py-2 px-2 text-center whitespace-nowrap">
+                        {orderColours.length > 1 && (
+                          <button
+                            type="button"
+                            id={`sp-split-${idx}`}
+                            title="Colour-wise: copy this part to every order colour it is not on yet"
+                            onClick={() => splitPartByColour(idx)}
+                            className="p-1 text-ink-muted hover:text-indigo-700 rounded"
+                          >
+                            <Palette size={13} />
+                          </button>
+                        )}
                         <button
                           type="button"
+                          title="Delete row"
                           onClick={() => setSpecialParts((p) => p.filter((_, i) => i !== idx))}
                           className="p-1 text-ink-muted hover:text-red-600 rounded"
                         >
@@ -3775,19 +3927,20 @@ export default function CadRequirementDetailPage() {
                         </button>
                       </td>
                     </tr>
-                  ))}
+                    );
+                  })}
                 </tbody>
                 <tfoot>
-                  <tr className="bg-amber-50/60 font-bold text-amber-950 border-t border-amber-200">
-                    <td colSpan={6} className="py-2.5 px-3">
-                      TOTALS
-                      {summaryKpis.totalTapesMtrs > 0 && (
-                        <span className="ml-2 text-xs font-normal text-ink-secondary">{fmtDecimal(summaryKpis.totalTapesMtrs, 1)} MTRS tapes & cords</span>
-                      )}
+                  <tr className="bg-amber-50/60 font-bold text-amber-950 border-t border-amber-200" id="sp-totals">
+                    <td colSpan={8} className="py-2.5 px-2">TOTALS</td>
+                    <td className="py-2.5 px-2 text-right tabular-nums whitespace-nowrap" data-col="actual-kg">
+                      {fmtDecimal(summaryKpis.cutFoldingKg + summaryKpis.cutTapesKg, 2)} KG
                     </td>
                     <td className="py-2.5 px-2"></td>
-                    <td className="py-2.5 px-2"></td>
-                    <td className="py-2.5 px-2 text-right tabular-nums whitespace-nowrap">
+                    <td className="py-2.5 px-2 text-right tabular-nums whitespace-nowrap text-sky-900" data-col="total-mtrs">
+                      {summaryKpis.totalTapesMtrs > 0 ? `${fmtDecimal(summaryKpis.totalTapesMtrs, 1)} MTRS` : '—'}
+                    </td>
+                    <td className="py-2.5 px-2 text-right tabular-nums whitespace-nowrap" data-col="total-kg">
                       {fmtDecimal(summaryKpis.foldingFabricKg + summaryKpis.tapesKg, 2)} KG
                     </td>
                     <td colSpan={2}></td>
@@ -4112,18 +4265,23 @@ export default function CadRequirementDetailPage() {
                     );
                   })}
                   {specialParts.map((sp, idx) => {
-                    const kg = specialPartKg(sp);
+                    // purchase = actual + the part's excess % (client 19-Dec-2026), as the server's purchase requirement
+                    const kg = specialPartKgWithExcess(sp);
+                    const qtyX = partQtyWithExcess(sp);
                     return (
                       <tr key={`sp_${idx}`}>
                         <td className="py-2 px-3 font-semibold text-ink">{sp.part_name}</td>
                         <td className="py-2 px-3">{sp.fabric_type} {sp.dia_spec ? `· ${sp.dia_spec}` : ''}</td>
                         <td className="py-2 px-2">{sp.color}</td>
-                        <td className="py-2 px-2 text-right tabular-nums">{fmtDecimal(sp.total_qty, 1)} {sp.uom}</td>
+                        <td className="py-2 px-2 text-right tabular-nums">
+                          {partQtyText(qtyX, sp.uom)}
+                          {partExcessPct(sp) > 0 && <div className="text-micro text-ink-muted">incl. {fmtDecimal(partExcessPct(sp), 1)}% excess</div>}
+                        </td>
                         <td className="py-2 px-2 text-right tabular-nums text-ink-secondary">
                           {isKgUom(sp.uom) ? '—' : partFactorText(sp) ?? 'set factor'}
                         </td>
                         <td className="py-2 px-3 text-right tabular-nums font-bold text-indigo-900">
-                          {kg != null ? `${fmtDecimal(kg, 2)} KG` : `${fmtDecimal(sp.total_qty, 1)} ${sp.uom}`}
+                          {kg != null ? `${fmtDecimal(kg, 2)} KG` : partQtyText(qtyX, sp.uom)}
                         </td>
                       </tr>
                     );

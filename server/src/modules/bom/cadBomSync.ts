@@ -1,4 +1,5 @@
 import { query, queryOne, txQuery, txExecute, type Tx } from '../../config/db.js';
+import { partKgWithExcess } from '../../core/partWeight.js';
 
 /**
  * CAD → BOM (client 29-Oct-2026: "CAD shows 612 kg, the BOM comes out different").
@@ -105,7 +106,8 @@ export async function cadBomPreview(
     add(String(f.fabric_type || 'Main Fabric'), uom === 'KG' ? Number(f.gsm) || null : null, dia, Number(f.grand_total_qty) || 0, 'fabric program', uom, f.color_name ?? null);
   }
   for (const p of Array.isArray(dj.special_parts) ? dj.special_parts : []) {
-    const kg = Number(p.total_kg) || (String(p.uom ?? '').toUpperCase().startsWith('KG') ? Number(p.total_qty) || 0 : 0);
+    // the fabric program / purchase weight = actual + the part's excess % (client 19-Dec-2026); recomputed, not trusted
+    const kg = partKgWithExcess(p) ?? 0;
     if (!kg) { if (Number(p.total_qty) > 0) problems.push(`${p.part_name}: no weight factor — it cannot go into the BOM in KG`); continue; }
     add(String(p.fabric_type || p.part_name), Number(p.gsm) || null, null, kg, `parts (${p.part_name})`);
   }

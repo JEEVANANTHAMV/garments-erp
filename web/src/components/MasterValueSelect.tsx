@@ -8,7 +8,8 @@ import { useToast } from '../hooks/useToast';
  * construction, structure, effect, yarn type and yarn construction come from a master list the user grows from the
  * screen ("+ Add" a value that is not there), instead of a fixed list.
  */
-export type MasterAttr = 'FIBRE' | 'FABRIC_TYPE' | 'KNIT_STRUCTURE' | 'STRUCTURE' | 'EFFECT' | 'YARN_TYPE' | 'YARN_CONSTRUCTION';
+/** CAD_PART = CAD specialized part names (zip folding, BNT, twill tape …), client 19-Dec-2026. */
+export type MasterAttr = 'FIBRE' | 'FABRIC_TYPE' | 'KNIT_STRUCTURE' | 'STRUCTURE' | 'EFFECT' | 'YARN_TYPE' | 'YARN_CONSTRUCTION' | 'CAD_PART';
 
 export function useMasterValues(type: MasterAttr) {
   return useQuery({

@@ -341,11 +341,12 @@ export const masterResources: ResourceConfig[] = [
   },
   {
     // user-maintained lists for the fabric / yarn masters (client 05-Oct-2026: fibre, fabric type, structure … are created, not fixed)
+    // + CAD_PART: CAD specialized part names — zip folding, BNT, twill tape … (client 19-Dec-2026)
     path: 'material-attrs', table: 'mst_material_attr', permission: 'MATERIAL', label: 'Master value',
     searchable: ['attr_value'], sortable: ['sort_order', 'attr_value'], defaultSort: 't.sort_order',
     softDelete: false, hasIsActive: true, hasAuditCols: false, filters: ['attr_type'],
     fields: [
-      f('attr_type', s.enumReq(['FIBRE', 'FABRIC_TYPE', 'KNIT_STRUCTURE', 'STRUCTURE', 'EFFECT', 'YARN_TYPE', 'YARN_CONSTRUCTION'])),
+      f('attr_type', s.enumReq(['FIBRE', 'FABRIC_TYPE', 'KNIT_STRUCTURE', 'STRUCTURE', 'EFFECT', 'YARN_TYPE', 'YARN_CONSTRUCTION', 'CAD_PART'])),
       f('attr_value', s.strReq(80)), f('sort_order', s.int()), f('is_active', s.bool()),
     ],
   },
