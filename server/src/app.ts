@@ -36,6 +36,7 @@ import { gstRouter } from './modules/gst/gst.routes.js';
 import { wipRouter } from './modules/production/wip.routes.js';
 import { costingRouter } from './modules/costing/costing.routes.js';
 import { cadRouter } from './modules/cad/cad.routes.js';
+import { colourMapRouter } from './modules/style/colourMap.routes.js';
 import { fabricYarnProcurementRouter } from './modules/procurement/fabricYarnProcurement.routes.js';
 import { cuttingPlanRouter } from './modules/production/cuttingPlan.routes.js';
 import { fgReceiptRouter } from './modules/production/fgReceipt.routes.js';
@@ -162,6 +163,7 @@ export function createApp() {
   api.use('/packing', packingEngineRouter); // packing engine: /packing/rules, /packing/orders, /packing/cartons, /packing/reports
   api.use('/production', wipRouter);   // /production/wip-summary, /production/daily-dashboard, etc.
   api.use('/', costingRouter);          // /production-costs/order-data/:id, /pre-costings/style-data/:id, etc.
+  api.use('/', colourMapRouter);        // /colour-maps — buyer → internal colour mapping (client SRS 19-Dec-2026)
   api.use('/', cadRouter);              // /cad-requirements, /cad-requirements/:id/calculate, etc.
   api.use('/', fabricYarnProcurementRouter); // /fabric-purchase-orders, /fabric-grns, /yarn-grns, etc.
   api.use('/', layEngineRouter);              // CAD lay engine: /cutting-plans/job-program, /cutting-plans/:id/lay-workbench|generate-lay, roll allocation, spreading, genealogy (before /cutting-plans/:id)

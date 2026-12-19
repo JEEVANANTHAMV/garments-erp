@@ -17,6 +17,7 @@ import {
   type PartFactorUnit,
 } from '../../lib/partWeight';
 import { MasterValueSelect } from '../../components/MasterValueSelect';
+import { useStyleColourMap, resolveColour, normPlacement, COLOUR_STATE_TEXT, type BuyerColourRef } from './cadColourMap';
 import { createPortal } from 'react-dom';
 import { MarkerFilesPanel, MarkerThumb, type MarkerFile } from './MarkerFilesPanel';
 
@@ -45,6 +46,8 @@ interface CadMarker {
   gsm: number;
   direction: string;
   parts_in_lay: string;
+  /** garment placement of the marker (FRONT / BACK …) — keys the buyer → internal colour mapping (client 19-Dec-2026) */
+  placement?: string | null;
   lay_allowance_cm: number;
   width_allowance_in: number;
   rejection_pct?: number;
@@ -78,6 +81,12 @@ interface FabricProgramRow {
   sample_qty?: number;
   grand_total_qty: number;
   uom: string;
+  /** internal colour the row is planned by (approved style colour mapping), e.g. WHITE AOP — client SRS 19-Dec-2026 */
+  internal_colour_code?: string | null;
+  internal_colour_name?: string | null;
+  colour_process?: string | null;
+  /** the buyer colours (exact name + code, placement) behind the row — printed on the cut sheet */
+  buyer_colours?: BuyerColourRef[];
 }
 
 interface TrimItem {
@@ -534,6 +543,7 @@ export default function CadRequirementDetailPage() {
             gsm: Number(m.gsm) || 160,
             direction: m.direction || 'ONEWAY',
             parts_in_lay: m.parts_in_lay || '',
+            placement: m.placement || '',
             lay_allowance_cm: Number(m.lay_allowance_cm ?? 10.0),
             width_allowance_in: Number(m.width_allowance_in ?? (m.fabric_dia_type === 'TUBE' ? 1.0 : 2.0)),
             rejection_pct: m.rejection_pct != null ? Number(m.rejection_pct) : Number(existingData.rejection_pct ?? 3.0),
@@ -765,9 +775,16 @@ export default function CadRequirementDetailPage() {
           };
         }
         m.colorways.forEach((cw) => {
-          const cName = cw.color_name || 'Solid';
+          // planned by the INTERNAL colour when the style's approved mapping has this placement × buyer colour
+          // (FRONT · PAGEANT BLUE → WHITE AOP); the buyer colours behind the row are kept for the cut sheet
+          const res = resolveColour(colourMap.data, m.placement, cw.color_name || 'Solid', colourCodes);
+          const cName = res.state === 'MAPPED' && res.map ? res.map.internal_colour_name : (cw.color_name || 'Solid');
           if (!fabMap[key].colorways[cName]) {
-            fabMap[key].colorways[cName] = { order_pcs: 0, cut_pcs: 0, net_qty: 0 };
+            fabMap[key].colorways[cName] = { order_pcs: 0, cut_pcs: 0, net_qty: 0, internal: res.state === 'MAPPED' ? res.map : null, buyers: [] as BuyerColourRef[] };
+          }
+          const buyers: BuyerColourRef[] = fabMap[key].colorways[cName].buyers;
+          if (!buyers.some((b) => b.name === res.buyer_colour_name && (b.placement || '') === (res.placement || ''))) {
+            buyers.push({ placement: res.placement, name: res.buyer_colour_name, code: res.buyer_colour_code, map_id: res.map?.id ?? null, revision: res.map?.revision_no ?? null });
           }
           fabMap[key].colorways[cName].order_pcs += Number(cw.total_order_pcs) || 0;
           fabMap[key].colorways[cName].cut_pcs += Number(cw.total_cut_pcs) || 0;
@@ -796,6 +813,10 @@ export default function CadRequirementDetailPage() {
             dia_type: fab.dia_type,
             dia_spec: fab.dia_spec,
             color_name: cName,
+            internal_colour_code: d.internal?.internal_colour_code ?? null,
+            internal_colour_name: d.internal?.internal_colour_name ?? null,
+            colour_process: d.internal?.process_type ?? null,
+            buyer_colours: d.buyers,
             order_qty_pcs: d.order_pcs,
             cut_qty_pcs: d.cut_pcs,
             net_qty: net,
@@ -814,6 +835,10 @@ export default function CadRequirementDetailPage() {
             dia_type: fab.dia_type,
             dia_spec: fab.dia_spec,
             color_name: cName,
+            internal_colour_code: d.internal?.internal_colour_code ?? null,
+            internal_colour_name: d.internal?.internal_colour_name ?? null,
+            colour_process: d.internal?.process_type ?? null,
+            buyer_colours: d.buyers,
             order_qty_pcs: d.cut_pcs,
             net_qty: cut.net_qty,
             buffer_qty: 0,
@@ -827,7 +852,8 @@ export default function CadRequirementDetailPage() {
       setFabricProgram(fpLines);
       setCuttingLay(cutLines);
       setHeader((p) => ({ ...p, status: 'CALCULATED' }));
-      toast('CAD consumption calculation completed successfully!', 'success');
+      if (colourProblems.length) toast(`Calculated — but the colour mapping is incomplete: ${colourProblems.slice(0, 3).join('; ')}${colourProblems.length > 3 ? ' …' : ''}`, 'warning');
+      else toast('CAD consumption calculation completed successfully!', 'success');
     } catch {
       toast('Calculation failed', 'error');
     } finally {
@@ -1056,6 +1082,28 @@ export default function CadRequirementDetailPage() {
     enabled: !!header.internal_ir_no,
     staleTime: 60_000,
   });
+
+  // Buyer → internal colour mapping of the style (client SRS 19-Dec-2026): marker placement + buyer colour → the
+  // internal colour the fabric program is planned by (FRONT + PAGEANT BLUE → WHITE AOP · AOP)
+  const colourMap = useStyleColourMap(header.style_id);
+  const colourCodes = useMemo(() => {
+    const out: Record<string, string | null> = {};
+    for (const c of (colourMap.data?.colours ?? []) as any[]) out[String(c.color_name).trim().toUpperCase()] = c.color_code ?? null;
+    for (const c of (jobColours.data ?? []) as any[]) out[String(c.color_name).trim().toUpperCase()] = c.color_code ?? out[String(c.color_name).trim().toUpperCase()] ?? null;
+    return out;
+  }, [colourMap.data, jobColours.data]);
+  /** marker colourways with pieces that do not resolve to an approved internal colour (style uses the mapping) */
+  const colourProblems = useMemo(() => {
+    if (!colourMap.data?.in_use) return [] as string[];
+    const out = new Set<string>();
+    markers.forEach((m) => (m.colorways || []).forEach((cw) => {
+      const pcs = (cw.quantities || []).reduce((a, q) => a + (Number(q) || 0), 0);
+      if (!(pcs > 0) || !cw.color_name) return;
+      const r = resolveColour(colourMap.data, m.placement, cw.color_name, colourCodes);
+      if (r.state !== 'MAPPED') out.add(`Marker ${m.marker_ref}${r.placement ? ` (${r.placement})` : ''} · ${cw.color_name}: ${COLOUR_STATE_TEXT[r.state]}`);
+    }));
+    return [...out];
+  }, [colourMap.data, markers, colourCodes]);
 
   // sales order size breakdown & pure order quantities (without excess)
   const jobBreakdown = useQuery({
@@ -1652,6 +1700,37 @@ export default function CadRequirementDetailPage() {
   const cadStyleName = existingData?.style_name
     || (styles.data?.find((st: any) => String(st.id) === String(header.style_id))?.label as string) || '';
 
+  /**
+   * Colour identity of a program / cut-sheet row (client SRS 19-Dec-2026): the buyer colours behind it — placement,
+   * exact buyer name + code — and the internal colour it is planned by. Rows calculated before the mapping existed (or
+   * of a style without one) are planned by the buyer colour itself; placement then comes from the markers.
+   */
+  const rowColourIdentity = (row: FabricProgramRow) => {
+    let buyers: BuyerColourRef[] = Array.isArray(row.buyer_colours) ? row.buyer_colours : [];
+    if (!buyers.length) {
+      const placements = [...new Set(markers
+        .filter((m) => (m.fabric_type || 'Main Fabric') === row.fabric_type && (m.colorways || []).some((cw) => (cw.color_name || 'Solid') === row.color_name))
+        .map((m) => normPlacement(m.placement)).filter(Boolean))];
+      buyers = [{ placement: placements.join(', ') || null, name: row.color_name, code: colourCodes[String(row.color_name).trim().toUpperCase()] ?? null }];
+    }
+    return { buyers, internal: row.internal_colour_name || row.color_name, process: row.colour_process || null, mapped: !!row.internal_colour_name };
+  };
+  /** the four colour columns every cut-sheet line prints: placement, buyer name, buyer code, internal reference */
+  const cutColourCells = (row: FabricProgramRow, tone = 'text-ink') => {
+    const id = rowColourIdentity(row);
+    const cell = 'py-2.5 px-2 align-top whitespace-normal break-words';
+    return (
+      <>
+        <td className={`${cell} text-ink-secondary`} data-col="placement">{id.buyers.map((b, i) => <div key={i}>{b.placement || '—'}</div>)}</td>
+        <td className={`${cell} font-bold ${tone}`} data-col="buyer-name">{id.buyers.map((b, i) => <div key={i}>{b.name}</div>)}</td>
+        <td className={`${cell} tabular-nums ${tone}`} data-col="buyer-code">{id.buyers.map((b, i) => <div key={i}>{b.code || '—'}</div>)}</td>
+        <td className={`${cell} font-bold text-indigo-800`} data-col="internal-ref">
+          {id.internal}{id.process && <span className="ml-1 text-micro font-semibold px-1 py-0.5 rounded bg-indigo-100 text-indigo-800">{id.process}</span>}
+        </td>
+      </>
+    );
+  };
+
   // Cutting lay sheet tables — rendered on the CUT tab and again in the landscape print copy
   const cutSheetTables = (
     <>
@@ -1662,8 +1741,11 @@ export default function CadRequirementDetailPage() {
               <th className="py-2.5 px-3">Fabric Type</th>
               <th className="py-2.5 px-2">GSM</th>
               <th className="py-2.5 px-2">Diameter</th>
-              <th className="py-2.5 px-3">Colour / Shade</th>
-              <th className="py-2.5 px-2 text-right">Cutting Lay Qty ({unitLabel})</th>
+              <th className="py-2.5 px-2">Placement</th>
+              <th className="py-2.5 px-2">Buyer Colour Name</th>
+              <th className="py-2.5 px-2">Buyer Colour Code</th>
+              <th className="py-2.5 px-2">Internal Colour Ref</th>
+              <th className="py-2.5 px-2 text-right" title="Order qty; the cut qty incl. rejection / excess % below (as on the Fabric Program)">Order Qty ({unitLabel})</th>
               <th className="py-2.5 px-3 text-right text-emerald-700">Net Cutting Fabric ({header.uom})</th>
             </tr>
           </thead>
@@ -1686,8 +1768,14 @@ export default function CadRequirementDetailPage() {
                     </td>
                     <td className="py-2.5 px-2">{cl.gsm || '—'}</td>
                     <td className="py-2.5 px-2 tabular-nums text-ink-secondary">{cl.dia_spec}</td>
-                    <td className="py-2.5 px-3 font-bold text-ink">{cl.color_name}</td>
-                    <td className="py-2.5 px-2 text-right font-medium">{fmtNumber(cl.order_qty_pcs)} {unitLabel}</td>
+                    {cutColourCells(matchingFp ? { ...matchingFp, ...cl, buyer_colours: cl.buyer_colours ?? matchingFp.buyer_colours } : cl)}
+                    {/* order qty on top, the cut qty with excess below — as on the Fabric Program (client 19-Dec-2026) */}
+                    <td className="py-2.5 px-2 text-right font-medium" data-col="cut-order-qty">
+                      <div>{fmtNumber(matchingFp ? matchingFp.order_qty_pcs : cl.order_qty_pcs)} {unitLabel}</div>
+                      {matchingFp && Number(cl.order_qty_pcs) > Number(matchingFp.order_qty_pcs) && (
+                        <div className="text-micro text-ink-secondary font-normal" title="Cut pieces = order qty + rejection / excess %">cut {fmtNumber(cl.order_qty_pcs)} incl. excess</div>
+                      )}
+                    </td>
                     <td className="py-2.5 px-3 text-right">
                       <div className="font-bold text-emerald-700 text-sm">
                         {fmtDecimal(bulkNetCut)} {cl.uom}
@@ -1706,7 +1794,7 @@ export default function CadRequirementDetailPage() {
                       </td>
                       <td className="py-2.5 px-2 text-purple-800">{cl.gsm || '—'}</td>
                       <td className="py-2.5 px-2 tabular-nums text-purple-700">{cl.dia_spec}</td>
-                      <td className="py-2.5 px-3 font-bold text-purple-900">{cl.color_name} (Sample)</td>
+                      {cutColourCells(matchingFp ? { ...matchingFp, ...cl, buyer_colours: cl.buyer_colours ?? matchingFp.buyer_colours } : cl, 'text-purple-900')}
                       <td className="py-2.5 px-2 text-right text-purple-700 font-medium italic">Fitting / Development</td>
                       <td className="py-2.5 px-3 text-right">
                         <div className="font-bold text-purple-900 text-sm">{fmtDecimal(sampleNetCut)} {cl.uom}</div>
@@ -1726,7 +1814,7 @@ export default function CadRequirementDetailPage() {
 
               return (
                 <tr className="bg-emerald-50/60 font-bold text-emerald-900 border-t border-emerald-200">
-                  <td colSpan={4} className="py-3 px-3">
+                  <td colSpan={7} className="py-3 px-3">
                     TOTAL CUTTING DEPARTMENT REQUIREMENT
                     {totalSampleCut > 0 && (
                       <span className="text-xs font-normal text-emerald-700 ml-2">
@@ -1735,8 +1823,9 @@ export default function CadRequirementDetailPage() {
                     )}
                   </td>
                   {/* garments with excess (main fabric) — body + rib rows of the same garment must not add up (3,990 for 1,995) */}
-                  <td className="py-3 px-2 text-right" title="Garments incl. excess (main fabric); rib / collar rows are the same garments">
-                    {fmtNumber(shownCutQty)} {unitLabel}
+                  <td className="py-3 px-2 text-right" title="Order garments (main fabric) and, below, incl. excess; rib / collar rows are the same garments" data-col="cut-order-total">
+                    <div>{fmtNumber(shownOrderQty)} {unitLabel}</div>
+                    {shownCutQty > shownOrderQty && <div className="text-micro font-normal text-emerald-800">cut {fmtNumber(shownCutQty)} incl. excess</div>}
                   </td>
                   <td className="py-3 px-3 text-right text-base text-emerald-900">
                     {fmtDecimal(totalBulkCut + totalSampleCut)} {summaryKpis.uom}
@@ -2118,6 +2207,21 @@ export default function CadRequirementDetailPage() {
         </div>
       </div>
 
+      {/* Buyer → internal colour mapping not complete for this style's markers (client SRS 19-Dec-2026) */}
+      {colourProblems.length > 0 && (
+        <div className="rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-xs text-amber-950 flex flex-wrap items-start justify-between gap-2" id="cad-colour-map-banner">
+          <div>
+            <div className="font-bold">Colour mapping incomplete — the CAD cannot be approved until every marker colour has an approved internal colour</div>
+            <ul className="list-disc pl-4 mt-1 space-y-0.5">
+              {colourProblems.slice(0, 6).map((p) => <li key={p}>{p}</li>)}
+              {colourProblems.length > 6 && <li>… {colourProblems.length - 6} more</li>}
+            </ul>
+          </div>
+          <button type="button" className="px-2.5 py-1 rounded border border-amber-400 bg-white font-semibold hover:bg-amber-100"
+            onClick={() => nav(`/masters/style-colour-maps?style=${header.style_id}`)}>Open colour mapping</button>
+        </div>
+      )}
+
       {/* Main Navigation Tabs */}
       <div className="flex border-b border-surface-border space-x-1 overflow-x-auto">
         {[
@@ -2481,6 +2585,15 @@ export default function CadRequirementDetailPage() {
                 />
                 <span className="text-micro text-ink-secondary">Garment components</span>
               </div>
+
+              {/* placement keys the buyer → internal colour mapping: FRONT · PAGEANT BLUE → WHITE AOP (client 19-Dec-2026) */}
+              <div className="col-span-2 sm:col-span-4 md:col-span-1">
+                <MasterValueSelect type="PLACEMENT" compact label="Placement" id="cad-marker-placement"
+                  value={activeMarker.placement || ''} onChange={(v) => updateActiveMarker({ placement: v })} />
+                <span className={`text-micro ${colourMap.data?.in_use && !activeMarker.placement ? 'text-red-600' : 'text-ink-secondary'}`}>
+                  {colourMap.data?.in_use ? 'Needed: picks the internal colour' : 'Front / back … (colour mapping)'}
+                </span>
+              </div>
             </div>
 
             {/* Computed Lay Geometry & Piece Weights (Net Actual vs Gross Average) */}
@@ -2820,6 +2933,18 @@ export default function CadRequirementDetailPage() {
                                 className="w-44 text-xs font-semibold border border-surface-input rounded px-2 py-1"
                               />
                             )}
+                            {(() => {
+                              // the internal colour this placement × buyer colour is planned by (client 19-Dec-2026)
+                              if (!colourMap.data?.in_use || !cw.color_name) return null;
+                              const r = resolveColour(colourMap.data, activeMarker.placement, cw.color_name, colourCodes);
+                              return r.state === 'MAPPED' && r.map ? (
+                                <div className="text-micro font-semibold text-indigo-700 mt-1" data-cw-internal={cwIdx}>
+                                  → {r.map.internal_colour_name}{r.map.process_type ? ` · ${r.map.process_type}` : ''}
+                                </div>
+                              ) : (
+                                <div className="text-micro text-red-600 mt-1" data-cw-internal={cwIdx}>{COLOUR_STATE_TEXT[r.state]}</div>
+                              );
+                            })()}
                           </td>
                           <td className="py-1 px-2 text-center font-medium text-ink-secondary bg-surface-muted/50">Order Qty</td>
                           {activeMarker.sizes.map((_, sIdx) => {
@@ -2951,7 +3076,20 @@ export default function CadRequirementDetailPage() {
                           {fp.dia_type === 'TUBE' || fp.dia_spec?.includes('TUBE') ? 'TUBE' : 'OPEN'}
                         </Badge>
                       </td>
-                      <td className="py-2.5 px-3 font-bold text-ink">{fp.color_name}</td>
+                      <td className="py-2.5 px-3 text-ink align-top whitespace-normal break-words" data-fprgm-colour={idx}>
+                        {(() => {
+                          // planned by the internal colour; buyer colour(s) as cross-reference (client SRS 19-Dec-2026)
+                          const cid = rowColourIdentity(fp);
+                          return (
+                            <>
+                              <div className="font-bold">{cid.internal}{cid.process && <span className="ml-1 text-micro font-semibold px-1 py-0.5 rounded bg-indigo-100 text-indigo-800">{cid.process}</span>}</div>
+                              {cid.mapped && cid.buyers.map((b, i) => (
+                                <div key={i} className="text-micro text-ink-secondary">{b.placement ? `${b.placement} · ` : ''}{b.name}{b.code ? ` (${b.code})` : ''}</div>
+                              ))}
+                            </>
+                          );
+                        })()}
+                      </td>
                       <td className="py-2.5 px-2 text-right">
                         <div>{fmtNumber(fp.order_qty_pcs)} {unitLabel}</div>
                         {fpCutPcs(fp) > Number(fp.order_qty_pcs) && (

@@ -15,6 +15,7 @@ import { readMarkerReport } from '../../core/markerReport.js';
 import { resolveSoId } from '../stock/jobStock.routes.js';
 import { isKgUom, partKg, partKgWithExcess, partQtyWithExcess, partExcessPct, partQtyPerKg, readPartFactor, factorUnitLabel, withPartWeight } from '../../core/partWeight.js';
 import { sizeOrderSql } from '../../core/sizeOrder.js';
+import { resolveCadColours, fabricProgramMismatches } from '../../core/colourMap.js';
 
 export const cadRouter = Router();
 
@@ -292,6 +293,8 @@ cadRouter.get('/cad-requirements/:id', requirePermission('PRODUCTION.VIEW'), ah(
       sizes: mJson.sizes || [],
       ratios: mJson.ratios || [],
       colorways: mJson.colorways || [],
+      // garment placement of the marker (FRONT / BACK …) — keys the buyer → internal colour mapping (client 19-Dec-2026)
+      placement: mJson.placement ?? null,
     };
   });
 
@@ -324,12 +327,21 @@ cadRouter.get('/cad-requirements/:id', requirePermission('PRODUCTION.VIEW'), ah(
 
   const ratioPatti = await loadRatioPattiRefs(companyId, id);
 
+  // colour identity of a program / cut-sheet row lives in the saved sheet (data_json), not in the table: the internal
+  // colour the row is planned by + the buyer colours (name, code, placement) behind it — client SRS 19-Dec-2026
+  const colourIdentity = (j: any) => (j ? {
+    internal_colour_code: j.internal_colour_code ?? null, internal_colour_name: j.internal_colour_name ?? null,
+    colour_process: j.colour_process ?? null, buyer_colours: Array.isArray(j.buyer_colours) ? j.buyer_colours : undefined,
+  } : {});
   const rawFabricPrograms = fabricPrograms.filter((f) => f.sheet_type === 'FABRIC_PROGRAM');
   const jsonFp = Array.isArray(dataJson.fabric_program) ? dataJson.fabric_program : [];
+  const jsonCut = Array.isArray(dataJson.cutting_lay) ? dataJson.cutting_lay : [];
+  const sameRow = (j: any, fp: any) => j && j.fabric_type === fp.fabric_type && j.color_name === fp.color_name && (j.dia_val == null || fp.dia_val == null || j.dia_val === fp.dia_val);
   const mergedFabricProgram = rawFabricPrograms.map((fp, idx) => {
     const match = jsonFp.find((j: any) => j.id === fp.id || (j.fabric_type === fp.fabric_type && j.color_name === fp.color_name)) || jsonFp[idx];
     return {
       ...fp,
+      ...colourIdentity(jsonFp.find((j: any) => sameRow(j, fp))),
       sample_qty: Number(fp.sample_qty != null && fp.sample_qty !== '' ? fp.sample_qty : (match?.sample_qty ?? 0)),
     };
   });
@@ -341,7 +353,7 @@ cadRouter.get('/cad-requirements/:id', requirePermission('PRODUCTION.VIEW'), ah(
       marker_files: await markerFiles(companyId, id),
       markers: markers.length > 0 ? markers : (dataJson.markers || []),
       fabric_program: mergedFabricProgram.length > 0 ? mergedFabricProgram : jsonFp,
-      cutting_lay: fabricPrograms.filter((f) => f.sheet_type === 'CUTTING_LAY'),
+      cutting_lay: fabricPrograms.filter((f) => f.sheet_type === 'CUTTING_LAY').map((cl) => ({ ...cl, ...colourIdentity(jsonCut.find((j: any) => sameRow(j, cl))) })),
       size_breakdown: dataJson.size_breakdown,
       stripes: dataJson.stripes,
       loss_rules: dataJson.loss_rules,
@@ -645,6 +657,7 @@ const saveCadRequirementHandler = ah(async (req, res) => {
           sizes: m.sizes || [],
           ratios: m.ratios || [],
           colorways: m.colorways || [],
+          placement: m.placement ? String(m.placement).trim().toUpperCase().slice(0, 80) : null,
         });
 
         await txExecute(tx, `
@@ -1280,13 +1293,35 @@ cadRouter.post('/cad-requirements/:id/approve', requirePermission('PRODUCTION.AP
   );
   const finalFabricQty = Number(isWoven ? (total_fabric_mtrs || total_fabric_kg) : (total_fabric_kg || 0));
 
+  // Buyer → internal colour mapping (client SRS 19-Dec-2026): a style that uses it (or every style when
+  // CAD_COLOUR_MAPPING_REQUIRED = 1) is released only when every marker placement × colour has an APPROVED mapping and
+  // the fabric program is grouped by those internal colours. The mapping used is frozen into the CAD (snapshot), so a
+  // later mapping revision never changes this approved CAD or its cut sheet.
+  const finalJson: any = data_json && typeof data_json === 'object' ? data_json : (savedJson || {});
+  const colours = await resolveCadColours(companyId, Number(cr.style_id), finalJson.markers ?? savedJson.markers ?? []);
+  if (colours.inUse) {
+    if (colours.problems.length) {
+      throw BadRequest(`Colour mapping incomplete — CAD not released: ${colours.problems.slice(0, 8).join('; ')}${colours.problems.length > 8 ? ` … (+${colours.problems.length - 8} more)` : ''}`,
+        { colour_problems: colours.problems });
+    }
+    const stale = fabricProgramMismatches(colours.lines, finalJson.fabric_program ?? savedJson.fabric_program ?? []);
+    if (stale.length) {
+      throw BadRequest(`The fabric program is not grouped by the approved internal colours — press Calculate, Save and approve again (${stale.slice(0, 5).join('; ')})`,
+        { colour_problems: stale });
+    }
+  }
+  finalJson.colour_map_snapshot = {
+    frozen_at: new Date().toISOString(), in_use: colours.inUse,
+    lines: colours.lines.map((l) => ({ ...l })),
+  };
+
   await transaction(async (tx) => {
     await txExecute(tx, `
       UPDATE trx_cad_requirement
          SET status = 'APPROVED',
              data_json = ?
        WHERE id = ? AND company_id = ?
-    `, [data_json ? JSON.stringify(data_json) : JSON.stringify(savedJson || {}), id, companyId]);
+    `, [JSON.stringify(finalJson), id, companyId]);
 
     // Insert or update Material Requirement Output
     await txExecute(tx, `

@@ -72,6 +72,8 @@ const LOOKUPS: Record<string, LookupDef> = {
   'company-bank-accounts': { sql: `SELECT id, account_no AS code, CONCAT(account_label, ' — ', bank_name, ' ', RIGHT(account_no, 4)) AS label, account_label, bank_name, branch_name, branch_address,
                         account_type, account_no, ifsc_code, swift_code, ad_code, beneficiary, intermediary, is_default
                    FROM mst_company_bank_account WHERE company_id=? AND is_active=1 ORDER BY is_default DESC, account_label`, scoped: true },
+  // internal colour references for the style colour mapping (client 19-Dec-2026), e.g. WHITE AOP · AOP
+  'internal-colours': { sql: `SELECT id, colour_code AS code, CONCAT(colour_name, IF(process_type IS NULL OR process_type = '', '', CONCAT(' · ', process_type))) AS label, colour_name, colour_code, process_type, colour_family FROM mst_internal_colour WHERE company_id=? AND is_active=1 ORDER BY colour_name`, scoped: true },
   colors:      { sql: `SELECT id, color_code AS code, color_name AS label, hex_value FROM mst_color WHERE company_id=? AND is_active=1 ORDER BY color_name`, scoped: true },
   'size-groups': { sql: `SELECT id, group_code AS code, group_name AS label, category, gender, description, (SELECT COUNT(*) FROM mst_size s WHERE s.size_group_id = mst_size_group.id AND s.is_active=1) AS size_count FROM mst_size_group WHERE company_id=? AND is_active=1 ORDER BY group_name`, scoped: true },
   sizes:         { sql: `SELECT sz.id, sz.size_code AS code, sz.size_label AS label, sz.sort_order, sz.size_code, sz.size_label, sz.body_measurement, g.group_name, sz.size_group_id FROM mst_size sz JOIN mst_size_group g ON g.id=sz.size_group_id WHERE g.company_id=? AND sz.is_active=1 ORDER BY g.group_name, sz.sort_order, sz.id`, scoped: true },

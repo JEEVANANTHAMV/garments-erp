@@ -254,6 +254,18 @@ export const masterResources: ResourceConfig[] = [
 
   // ------------------------------------------------ Product masters
   {
+    // internal colour reference CAD plans fabric by, e.g. WHITE AOP (client colour-mapping SRS, 19-Dec-2026) —
+    // separate from the buyer colour (mst_color); picked in Style Colour Mapping
+    path: 'internal-colours', table: 'mst_internal_colour', permission: 'COLOR', label: 'Internal colour',
+    searchable: ['colour_code', 'colour_name', 'colour_family', 'process_type'],
+    sortable: ['colour_code', 'colour_name', 'process_type'], defaultSort: 't.colour_name',
+    softDelete: false, hasIsActive: true, hasAuditCols: true, filters: ['process_type'],
+    fields: [
+      f('colour_code', s.strReq(40)), f('colour_name', s.strReq(120)), f('colour_family', s.nullableStr(60)),
+      f('process_type', s.nullableStr(40)), f('description', s.nullableStr(255)), f('is_active', s.bool()),
+    ],
+  },
+  {
     path: 'colors', table: 'mst_color', permission: 'COLOR', label: 'Color',
     searchable: ['color_code', 'color_name', 'pantone_ref'],
     sortable: ['color_code', 'color_name'], defaultSort: 't.color_name',
@@ -346,7 +358,7 @@ export const masterResources: ResourceConfig[] = [
     searchable: ['attr_value'], sortable: ['sort_order', 'attr_value'], defaultSort: 't.sort_order',
     softDelete: false, hasIsActive: true, hasAuditCols: false, filters: ['attr_type'],
     fields: [
-      f('attr_type', s.enumReq(['FIBRE', 'FABRIC_TYPE', 'KNIT_STRUCTURE', 'STRUCTURE', 'EFFECT', 'YARN_TYPE', 'YARN_CONSTRUCTION', 'CAD_PART'])),
+      f('attr_type', s.enumReq(['FIBRE', 'FABRIC_TYPE', 'KNIT_STRUCTURE', 'STRUCTURE', 'EFFECT', 'YARN_TYPE', 'YARN_CONSTRUCTION', 'CAD_PART', 'PLACEMENT', 'COLOUR_PROCESS'])),
       f('attr_value', s.strReq(80)), f('sort_order', s.int()), f('is_active', s.bool()),
     ],
   },

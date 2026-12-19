@@ -9,7 +9,9 @@ import { useToast } from '../hooks/useToast';
  * screen ("+ Add" a value that is not there), instead of a fixed list.
  */
 /** CAD_PART = CAD specialized part names (zip folding, BNT, twill tape …), client 19-Dec-2026. */
-export type MasterAttr = 'FIBRE' | 'FABRIC_TYPE' | 'KNIT_STRUCTURE' | 'STRUCTURE' | 'EFFECT' | 'YARN_TYPE' | 'YARN_CONSTRUCTION' | 'CAD_PART';
+export type MasterAttr = 'FIBRE' | 'FABRIC_TYPE' | 'KNIT_STRUCTURE' | 'STRUCTURE' | 'EFFECT' | 'YARN_TYPE' | 'YARN_CONSTRUCTION' | 'CAD_PART'
+  /** style colour mapping (client 19-Dec-2026): garment placement and internal colour process */
+  | 'PLACEMENT' | 'COLOUR_PROCESS';
 
 export function useMasterValues(type: MasterAttr) {
   return useQuery({
