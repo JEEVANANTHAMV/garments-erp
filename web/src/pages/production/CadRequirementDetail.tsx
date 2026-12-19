@@ -3847,8 +3847,9 @@ export default function CadRequirementDetailPage() {
                           <span className="text-ink-muted">—</span>
                         ) : (() => {
                           const { factor, unit } = readPartFactor(sp);
+                          // stacked: side by side the theme's in-cell dropdown width (100% of the box) spilled over Total Qty
                           return (
-                            <div className="flex items-center justify-end gap-1">
+                            <div className="flex flex-col items-end gap-1">
                               <input
                                 type="number"
                                 step="0.001"
