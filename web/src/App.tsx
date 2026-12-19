@@ -11,13 +11,14 @@ import Dashboard from './pages/Dashboard';
 import {
   PartiesPage, PartyDetailPage, ProductsPage, YarnsPage, YarnDetailPage, YarnCountsPage, FabricsPage, FabricDetailPage,
   GsmPage, DiasPage, TrimsPage,
-  ColorsPage, DepartmentsPage, PortsPage, CompanyBankAccountsPage, WarehousesPage, WarehouseBinsPage, BranchesPage, UnitsPage, SizesPage, BatchesPage,
+  ColorsPage, InternalColoursPage, DepartmentsPage, PortsPage, CompanyBankAccountsPage, WarehousesPage, WarehouseBinsPage, BranchesPage, UnitsPage, SizesPage, BatchesPage,
 } from './pages/masters';
 import { SizeGroupsPage, SizeGroupDetailPage } from './pages/masters/SizeGroups';
 import { StylesPage, StyleDetailPage } from './pages/masters/Styles';
 import { BomsPage, BomDetailPage } from './pages/masters/Boms';
 import BomPrintPage from './pages/masters/BomPrint';
 import { DivisionsPage } from './pages/masters/Divisions';
+import StyleColourMapPage from './pages/masters/StyleColourMapPage';
 
 /* Sales */
 import { EnquiriesPage, QuotationsPage } from './pages/sales';
@@ -246,6 +247,8 @@ export default function App() {
                   <Route path="dias" element={<DiasPage />} />
                   <Route path="trims" element={<TrimsPage />} />
                   <Route path="colors" element={<ColorsPage />} />
+                  <Route path="internal-colours" element={<InternalColoursPage />} />
+                  <Route path="style-colour-maps" element={<StyleColourMapPage />} />
                   <Route path="warehouses" element={<WarehousesPage />} />
                   <Route path="warehouse-bins" element={<WarehouseBinsPage />} />
                   <Route path="branches" element={<BranchesPage />} />

@@ -299,6 +299,33 @@ export function ColorsPage() {
     ]} />;
 }
 
+/* -------------------------------------------------------- Internal colours */
+/**
+ * Internal colour reference (client SRS 19-Dec-2026): the colour CAD plans fabric by — e.g. WHITE AOP with process AOP —
+ * kept apart from the buyer colour (Colors). Mapped per style + placement in Style Colour Mapping.
+ */
+export function InternalColoursPage() {
+  return <CrudPage
+    path="internal-colours" title="Internal Colours" permission="COLOR" singular="Internal colour"
+    subtitle="Internal colour references CAD plans fabric by (e.g. WHITE AOP · AOP) — mapped to buyer colours in Style Colour Mapping"
+    defaultSort={{ key: 'colour_name', dir: 'asc' }}
+    columns={[
+      { key: 'colour_code', header: 'Code', sortable: true, render: (r: any) => <span className="tabular-nums text-small text-brand-700">{r.colour_code}</span> },
+      { key: 'colour_name', header: 'Internal colour', sortable: true },
+      { key: 'process_type', header: 'Process', sortable: true },
+      { key: 'colour_family', header: 'Family' },
+      { key: 'description', header: 'Description' },
+    ]}
+    fields={[
+      { name: 'colour_code', label: 'Internal colour code', required: true },
+      { name: 'colour_name', label: 'Internal colour name', required: true },
+      { name: 'process_type', label: 'Process (AOP / RFD / SOLID DYED / Y/D …)' },
+      { name: 'colour_family', label: 'Colour family' },
+      { name: 'description', label: 'Description' },
+      activeField,
+    ]} />;
+}
+
 /* -------------------------------------------------------- Departments */
 /** Departments (client 16-Oct-2026): created here, picked in the Bill Tracker (from / hand-over department). */
 export function DepartmentsPage() {

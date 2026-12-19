@@ -4,6 +4,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { ArrowLeft, Plus, Trash2, Save, CheckCircle2, Sparkles, Check, X, PackageSearch, Layers, PlayCircle, ExternalLink, AlertCircle, CheckCircle, FileText, FilePlus2, Lock } from 'lucide-react';
 import { useAuth } from '../../lib/auth';
 import { AddOrderSize } from './AddOrderSize';
+import { LineColourMapping } from './LineColourMapping';
 import { OrderSampleCost } from '../samples/OrderSampleCost';
 import { AmendOrderModal, AmendmentRequirementModal, AmendmentsTab, CloseOrderModal, CLOSURE_LABEL } from './SalesOrderAmendments';
 import { http, ApiError } from '../../lib/api';
@@ -1902,6 +1903,10 @@ function LineCard({
         editable={editable} lockedEditable={!editable && !!goodsEditable && !!soId && !!line.id} soId={soId ?? null} onChange={onChange} />
 
       {/* Size grid */}
+      {/* internal colour references the CAD plans this line by — buyer colour as cross-reference (client SRS 19-Dec-2026) */}
+      {line.style_id && (
+        <LineColourMapping styleId={Number(line.style_id)} colourNames={[...new Set(visibleSkus.map((x) => x.color_name))]} />
+      )}
       <div className="mt-4">
         <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-3">
