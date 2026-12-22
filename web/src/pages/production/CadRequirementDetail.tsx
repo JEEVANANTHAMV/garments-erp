@@ -17,7 +17,7 @@ import {
   type PartFactorUnit,
 } from '../../lib/partWeight';
 import { MasterValueSelect } from '../../components/MasterValueSelect';
-import { useStyleColourMap, resolveColour, normPlacement, COLOUR_STATE_TEXT, type BuyerColourRef } from './cadColourMap';
+import { useStyleColourMap, resolveColour, normPlacement, isBlocking, COLOUR_STATE_TEXT, type BuyerColourRef } from './cadColourMap';
 import { createPortal } from 'react-dom';
 import { MarkerFilesPanel, MarkerThumb, type MarkerFile } from './MarkerFilesPanel';
 
@@ -775,16 +775,21 @@ export default function CadRequirementDetailPage() {
           };
         }
         m.colorways.forEach((cw) => {
-          // planned by the INTERNAL colour when the style's approved mapping has this placement × buyer colour
-          // (FRONT · PAGEANT BLUE → WHITE AOP); the buyer colours behind the row are kept for the cut sheet
+          // planned by the buyer colour, unless an approved mapping gives this placement × buyer colour an internal
+          // colour (FRONT · PAGEANT BLUE → WHITE AOP); the buyer colours behind the row are kept for the cut sheet
           const res = resolveColour(colourMap.data, m.placement, cw.color_name || 'Solid', colourCodes);
-          const cName = res.state === 'MAPPED' && res.map ? res.map.internal_colour_name : (cw.color_name || 'Solid');
+          const internal = res.state === 'MAPPED' && res.map?.internal_colour_name ? res.map : null;
+          const cName = internal?.internal_colour_name ?? (cw.color_name || 'Solid');
           if (!fabMap[key].colorways[cName]) {
-            fabMap[key].colorways[cName] = { order_pcs: 0, cut_pcs: 0, net_qty: 0, internal: res.state === 'MAPPED' ? res.map : null, buyers: [] as BuyerColourRef[] };
+            fabMap[key].colorways[cName] = { order_pcs: 0, cut_pcs: 0, net_qty: 0, internal: null, buyers: [] as BuyerColourRef[] };
           }
+          if (internal) fabMap[key].colorways[cName].internal = internal;
           const buyers: BuyerColourRef[] = fabMap[key].colorways[cName].buyers;
-          if (!buyers.some((b) => b.name === res.buyer_colour_name && (b.placement || '') === (res.placement || ''))) {
-            buyers.push({ placement: res.placement, name: res.buyer_colour_name, code: res.buyer_colour_code, map_id: res.map?.id ?? null, revision: res.map?.revision_no ?? null });
+          if (!buyers.some((b) => b.name === res.buyer_colour_name && (b.placement || '') === (res.placement || '') && (b.internal || '') === (internal?.internal_colour_name || ''))) {
+            buyers.push({
+              placement: res.placement, name: res.buyer_colour_name, code: res.buyer_colour_code, map_id: res.map?.id ?? null, revision: res.map?.revision_no ?? null,
+              mode: res.mode, internal: internal?.internal_colour_name ?? null, process: internal?.process_type ?? null,
+            });
           }
           fabMap[key].colorways[cName].order_pcs += Number(cw.total_order_pcs) || 0;
           fabMap[key].colorways[cName].cut_pcs += Number(cw.total_cut_pcs) || 0;
@@ -852,7 +857,7 @@ export default function CadRequirementDetailPage() {
       setFabricProgram(fpLines);
       setCuttingLay(cutLines);
       setHeader((p) => ({ ...p, status: 'CALCULATED' }));
-      if (colourProblems.length) toast(`Calculated — but the colour mapping is incomplete: ${colourProblems.slice(0, 3).join('; ')}${colourProblems.length > 3 ? ' …' : ''}`, 'warning');
+      if (colourProblems.length) toast(`Calculated — but a special colour is not ready: ${colourProblems.slice(0, 3).join('; ')}${colourProblems.length > 3 ? ' …' : ''}`, 'warning');
       else toast('CAD consumption calculation completed successfully!', 'success');
     } catch {
       toast('Calculation failed', 'error');
@@ -1092,7 +1097,7 @@ export default function CadRequirementDetailPage() {
     for (const c of (jobColours.data ?? []) as any[]) out[String(c.color_name).trim().toUpperCase()] = c.color_code ?? out[String(c.color_name).trim().toUpperCase()] ?? null;
     return out;
   }, [colourMap.data, jobColours.data]);
-  /** marker colourways with pieces that do not resolve to an approved internal colour (style uses the mapping) */
+  /** special colours that stop the release: internal colour not approved yet, or the marker has no placement */
   const colourProblems = useMemo(() => {
     if (!colourMap.data?.in_use) return [] as string[];
     const out = new Set<string>();
@@ -1100,10 +1105,12 @@ export default function CadRequirementDetailPage() {
       const pcs = (cw.quantities || []).reduce((a, q) => a + (Number(q) || 0), 0);
       if (!(pcs > 0) || !cw.color_name) return;
       const r = resolveColour(colourMap.data, m.placement, cw.color_name, colourCodes);
-      if (r.state !== 'MAPPED') out.add(`Marker ${m.marker_ref}${r.placement ? ` (${r.placement})` : ''} · ${cw.color_name}: ${COLOUR_STATE_TEXT[r.state]}`);
+      if (isBlocking(r.state)) out.add(`Marker ${m.marker_ref}${r.placement ? ` (${r.placement})` : ''} · ${cw.color_name}: ${COLOUR_STATE_TEXT[r.state]}`);
     }));
     return [...out];
   }, [colourMap.data, markers, colourCodes]);
+  const markerNeedsPlacement = !activeMarker?.placement && (activeMarker?.colorways || []).some((cw) => cw.color_name
+    && resolveColour(colourMap.data, null, cw.color_name, colourCodes).state === 'NO_PLACEMENT');
 
   // sales order size breakdown & pure order quantities (without excess)
   const jobBreakdown = useQuery({
@@ -1702,8 +1709,8 @@ export default function CadRequirementDetailPage() {
 
   /**
    * Colour identity of a program / cut-sheet row (client SRS 19-Dec-2026): the buyer colours behind it — placement,
-   * exact buyer name + code — and the internal colour it is planned by. Rows calculated before the mapping existed (or
-   * of a style without one) are planned by the buyer colour itself; placement then comes from the markers.
+   * exact buyer name + code — and the internal colour, only when it is planned by one (else "—" on the cut sheet).
+   * Rows without buyer colours (calculated before the mapping existed) take the placement from the markers.
    */
   const rowColourIdentity = (row: FabricProgramRow) => {
     let buyers: BuyerColourRef[] = Array.isArray(row.buyer_colours) ? row.buyer_colours : [];
@@ -1713,7 +1720,10 @@ export default function CadRequirementDetailPage() {
         .map((m) => normPlacement(m.placement)).filter(Boolean))];
       buyers = [{ placement: placements.join(', ') || null, name: row.color_name, code: colourCodes[String(row.color_name).trim().toUpperCase()] ?? null }];
     }
-    return { buyers, internal: row.internal_colour_name || row.color_name, process: row.colour_process || null, mapped: !!row.internal_colour_name };
+    return {
+      planning: row.internal_colour_name || row.color_name, process: row.colour_process || null, mapped: !!row.internal_colour_name,
+      buyers: buyers.map((b) => (b.mode ? b : { ...b, internal: row.internal_colour_name || null, process: row.colour_process || null })),
+    };
   };
   /** the four colour columns every cut-sheet line prints: placement, buyer name, buyer code, internal reference */
   const cutColourCells = (row: FabricProgramRow, tone = 'text-ink') => {
@@ -1725,7 +1735,9 @@ export default function CadRequirementDetailPage() {
         <td className={`${cell} font-bold ${tone}`} data-col="buyer-name">{id.buyers.map((b, i) => <div key={i}>{b.name}</div>)}</td>
         <td className={`${cell} tabular-nums ${tone}`} data-col="buyer-code">{id.buyers.map((b, i) => <div key={i}>{b.code || '—'}</div>)}</td>
         <td className={`${cell} font-bold text-indigo-800`} data-col="internal-ref">
-          {id.internal}{id.process && <span className="ml-1 text-micro font-semibold px-1 py-0.5 rounded bg-indigo-100 text-indigo-800">{id.process}</span>}
+          {id.buyers.map((b, i) => (
+            <div key={i}>{b.internal || '—'}{b.internal && b.process && <span className="ml-1 text-micro font-semibold px-1 py-0.5 rounded bg-indigo-100 text-indigo-800">{b.process}</span>}</div>
+          ))}
         </td>
       </>
     );
@@ -2207,11 +2219,11 @@ export default function CadRequirementDetailPage() {
         </div>
       </div>
 
-      {/* Buyer → internal colour mapping not complete for this style's markers (client SRS 19-Dec-2026) */}
-      {colourProblems.length > 0 && (
+      {/* a colour given an internal colour is not ready; normal colours need no mapping (client SRS 22-Dec-2026) */}
+      {colourProblems.length > 0 && !['APPROVED', 'SUPERSEDED'].includes(header.status) && (
         <div className="rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-xs text-amber-950 flex flex-wrap items-start justify-between gap-2" id="cad-colour-map-banner">
           <div>
-            <div className="font-bold">Colour mapping incomplete — the CAD cannot be approved until every marker colour has an approved internal colour</div>
+            <div className="font-bold">Special colour not ready — finish these before the CAD is approved (all other colours need no mapping)</div>
             <ul className="list-disc pl-4 mt-1 space-y-0.5">
               {colourProblems.slice(0, 6).map((p) => <li key={p}>{p}</li>)}
               {colourProblems.length > 6 && <li>… {colourProblems.length - 6} more</li>}
@@ -2590,8 +2602,8 @@ export default function CadRequirementDetailPage() {
               <div className="col-span-2 sm:col-span-4 md:col-span-1">
                 <MasterValueSelect type="PLACEMENT" compact label="Placement" id="cad-marker-placement"
                   value={activeMarker.placement || ''} onChange={(v) => updateActiveMarker({ placement: v })} />
-                <span className={`text-micro ${colourMap.data?.in_use && !activeMarker.placement ? 'text-red-600' : 'text-ink-secondary'}`}>
-                  {colourMap.data?.in_use ? 'Needed: picks the internal colour' : 'Front / back … (colour mapping)'}
+                <span className={`text-micro ${markerNeedsPlacement ? 'text-red-600' : 'text-ink-secondary'}`}>
+                  {markerNeedsPlacement ? 'Needed: a colour here has an internal colour' : 'Front / back … (for special colours)'}
                 </span>
               </div>
             </div>
@@ -2934,15 +2946,21 @@ export default function CadRequirementDetailPage() {
                               />
                             )}
                             {(() => {
-                              // the internal colour this placement × buyer colour is planned by (client 19-Dec-2026)
-                              if (!colourMap.data?.in_use || !cw.color_name) return null;
+                              // the colour this placement × buyer colour is planned by; an approved CAD shows its frozen snapshot
+                              if (!cw.color_name) return null;
+                              if (['APPROVED', 'SUPERSEDED'].includes(header.status)) {
+                                const f = ((existingData?.dataJson?.colour_map_snapshot?.lines ?? []) as any[]).find((l) => l.internal_colour_name
+                                  && l.marker_ref === String(activeMarker.marker_ref ?? '') && String(l.buyer_colour_name).toUpperCase() === cw.color_name.trim().toUpperCase());
+                                return f ? <div className="text-micro font-semibold text-indigo-700 mt-1" data-cw-internal={cwIdx}>→ {f.internal_colour_name}{f.process_type ? ` · ${f.process_type}` : ''}</div> : null;
+                              }
+                              if (!colourMap.data?.in_use) return null;
                               const r = resolveColour(colourMap.data, activeMarker.placement, cw.color_name, colourCodes);
                               return r.state === 'MAPPED' && r.map ? (
                                 <div className="text-micro font-semibold text-indigo-700 mt-1" data-cw-internal={cwIdx}>
                                   → {r.map.internal_colour_name}{r.map.process_type ? ` · ${r.map.process_type}` : ''}
                                 </div>
                               ) : (
-                                <div className="text-micro text-red-600 mt-1" data-cw-internal={cwIdx}>{COLOUR_STATE_TEXT[r.state]}</div>
+                                <div className={`text-micro mt-1 ${isBlocking(r.state) ? 'text-red-600' : 'text-ink-secondary'}`} data-cw-internal={cwIdx}>{COLOUR_STATE_TEXT[r.state]}</div>
                               );
                             })()}
                           </td>
@@ -3082,7 +3100,7 @@ export default function CadRequirementDetailPage() {
                           const cid = rowColourIdentity(fp);
                           return (
                             <>
-                              <div className="font-bold">{cid.internal}{cid.process && <span className="ml-1 text-micro font-semibold px-1 py-0.5 rounded bg-indigo-100 text-indigo-800">{cid.process}</span>}</div>
+                              <div className="font-bold">{cid.planning}{cid.process && <span className="ml-1 text-micro font-semibold px-1 py-0.5 rounded bg-indigo-100 text-indigo-800">{cid.process}</span>}</div>
                               {cid.mapped && cid.buyers.map((b, i) => (
                                 <div key={i} className="text-micro text-ink-secondary">{b.placement ? `${b.placement} · ` : ''}{b.name}{b.code ? ` (${b.code})` : ''}</div>
                               ))}

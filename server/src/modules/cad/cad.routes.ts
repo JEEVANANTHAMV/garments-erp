@@ -1293,25 +1293,23 @@ cadRouter.post('/cad-requirements/:id/approve', requirePermission('PRODUCTION.AP
   );
   const finalFabricQty = Number(isWoven ? (total_fabric_mtrs || total_fabric_kg) : (total_fabric_kg || 0));
 
-  // Buyer → internal colour mapping (client SRS 19-Dec-2026): a style that uses it (or every style when
-  // CAD_COLOUR_MAPPING_REQUIRED = 1) is released only when every marker placement × colour has an APPROVED mapping and
-  // the fabric program is grouped by those internal colours. The mapping used is frozen into the CAD (snapshot), so a
-  // later mapping revision never changes this approved CAD or its cut sheet.
+  // Buyer → internal colour mapping, optional (client SRS 22-Dec-2026): a colour without a mapping is planned by the
+  // buyer colour. Only a colour that was given an internal colour must be approved, and the fabric program must be
+  // planned by the resolved colours. The resolution used is frozen into the CAD (snapshot), so a later mapping revision
+  // never changes this approved CAD or its cut sheet.
   const finalJson: any = data_json && typeof data_json === 'object' ? data_json : (savedJson || {});
   const colours = await resolveCadColours(companyId, Number(cr.style_id), finalJson.markers ?? savedJson.markers ?? []);
-  if (colours.inUse) {
-    if (colours.problems.length) {
-      throw BadRequest(`Colour mapping incomplete — CAD not released: ${colours.problems.slice(0, 8).join('; ')}${colours.problems.length > 8 ? ` … (+${colours.problems.length - 8} more)` : ''}`,
-        { colour_problems: colours.problems });
-    }
-    const stale = fabricProgramMismatches(colours.lines, finalJson.fabric_program ?? savedJson.fabric_program ?? []);
-    if (stale.length) {
-      throw BadRequest(`The fabric program is not grouped by the approved internal colours — press Calculate, Save and approve again (${stale.slice(0, 5).join('; ')})`,
-        { colour_problems: stale });
-    }
+  if (colours.problems.length) {
+    throw BadRequest(`Special colour not ready — CAD not released: ${colours.problems.slice(0, 8).join('; ')}${colours.problems.length > 8 ? ` … (+${colours.problems.length - 8} more)` : ''}`,
+      { colour_problems: colours.problems });
+  }
+  const stale = fabricProgramMismatches(colours.lines, finalJson.fabric_program ?? savedJson.fabric_program ?? []);
+  if (stale.length) {
+    throw BadRequest(`The fabric program does not match the colour mapping — press Calculate, Save and approve again (${stale.slice(0, 5).join('; ')})`,
+      { colour_problems: stale });
   }
   finalJson.colour_map_snapshot = {
-    frozen_at: new Date().toISOString(), in_use: colours.inUse,
+    frozen_at: new Date().toISOString(), cad_version: cr.cad_version || 'V01', in_use: colours.inUse,
     lines: colours.lines.map((l) => ({ ...l })),
   };
 

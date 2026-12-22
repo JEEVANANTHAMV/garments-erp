@@ -1,14 +1,16 @@
 import { useStyleColourMap } from '../production/cadColourMap';
 
 /**
- * Internal order form (client SRS 19-Dec-2026): the internal colour references the CAD plans this line by, with the
+ * Internal order form (client SRS 22-Dec-2026): the internal colour references the CAD plans this line by, with the
  * buyer colour (exact name + code) as cross-reference — e.g. FRONT · PAGEANT BLUE (PGTB) → WHITE AOP · AOP.
- * Read-only; maintained in Masters › Style Colour Mapping. Shows nothing for a style without an approved mapping.
+ * Read-only; maintained in Masters › Style Colour Mapping. Shows only the special colours — every other colour is planned
+ * by the buyer colour itself, so a normal line shows nothing.
  */
 export function LineColourMapping({ styleId, colourNames }: { styleId: number | null; colourNames: string[] }) {
   const map = useStyleColourMap(styleId);
   const want = new Set(colourNames.map((c) => c.trim().toUpperCase()));
-  const rows = (map.data?.approved ?? []).filter((m) => !want.size || want.has(m.buyer_colour_name.trim().toUpperCase()));
+  const rows = (map.data?.approved ?? [])
+    .filter((m) => m.internal_colour_id && (!want.size || want.has(m.buyer_colour_name.trim().toUpperCase())));
   if (!rows.length) return null;
   return (
     <div className="mt-3 rounded-md border border-indigo-200 bg-indigo-50/60 px-3 py-2 text-small" data-line-colour-map>
@@ -24,6 +26,7 @@ export function LineColourMapping({ styleId, colourNames }: { styleId: number | 
           </span>
         ))}
       </div>
+      <div className="mt-1 text-micro text-ink-secondary">All other colours and placements: planned by the buyer colour.</div>
     </div>
   );
 }

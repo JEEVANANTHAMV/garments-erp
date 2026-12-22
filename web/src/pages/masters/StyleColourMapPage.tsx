@@ -8,14 +8,21 @@ import { useToast } from '../../hooks/useToast';
 import { PageHeader, Tabs, Badge, Modal, Button, EmptyState } from '../../components/ui';
 import { MasterValueSelect } from '../../components/MasterValueSelect';
 import { fmtDate } from '../../lib/format';
-import type { StyleColourMapData } from '../production/cadColourMap';
+import type { MappingMode, StyleColourMapData } from '../production/cadColourMap';
 
 /**
- * Style Colour Mapping (client SRS "Buyer & Internal Colour Mapping — CAD Fabric Program to Cut Sheet", 19-Dec-2026).
- * Style + Placement + Buyer colour (exact tech-pack name + code) → Internal colour reference (e.g. FRONT · PAGEANT BLUE
- * → WHITE AOP · AOP). Approved mappings drive the CAD fabric program; the cut sheet prints all three identifiers.
+ * Style Colour Mapping — OPTIONAL (client SRS "Optional Buyer & Internal Colour Mapping", 22-Dec-2026).
+ * Every buyer colour is DIRECT by default: CAD plans by the buyer colour and nothing is entered here. A row is made only
+ * for a special colour: Style + Placement + Buyer colour → INTERNAL (e.g. FRONT · PAGEANT BLUE → WHITE AOP) or
+ * CONDITIONAL (internal colour optional; blank = buyer colour). The cut sheet prints buyer name + code + internal ref.
  * Draft → Submitted → Approved; an approved row is changed only by a new revision (with a reason).
  */
+const MODES: { key: MappingMode; label: string; hint: string }[] = [
+  { key: 'INTERNAL', label: 'INTERNAL — plan by an internal colour', hint: 'Mandatory. CAD is not released until this row is approved.' },
+  { key: 'CONDITIONAL', label: 'CONDITIONAL — internal colour only if needed', hint: 'Optional. Left blank, CAD plans by the buyer colour.' },
+  { key: 'DIRECT', label: 'DIRECT — plan by the buyer colour', hint: 'Not needed for DIRECT. This is already the default without a row.' },
+];
+const MODE_TONE: Record<string, any> = { DIRECT: 'gray', INTERNAL: 'indigo', CONDITIONAL: 'amber' };
 const STATUS_TONE: Record<string, any> = { DRAFT: 'gray', SUBMITTED: 'amber', APPROVED: 'green', INACTIVE: 'red' };
 
 type ReasonAction = { kind: 'reject' | 'revise' | 'inactivate'; row: any } | null;
@@ -46,6 +53,7 @@ export default function StyleColourMapPage() {
   // ---- add draft rows: one placement × the ticked buyer colours → one internal colour
   const [placement, setPlacement] = useState('');
   const [pickColours, setPickColours] = useState<number[]>([]);
+  const [mode, setMode] = useState<MappingMode>('INTERNAL');
   const [internalId, setInternalId] = useState('');
   const [techpack, setTechpack] = useState('');
   const [busy, setBusy] = useState(false);
@@ -58,9 +66,9 @@ export default function StyleColourMapPage() {
   const addRows = () => {
     if (!placement) { toast('Pick the placement (Front / Back …)', 'warning'); return; }
     if (!pickColours.length) { toast('Tick at least one buyer colour', 'warning'); return; }
-    if (!internalId) { toast('Pick the internal colour', 'warning'); return; }
+    if (mode === 'INTERNAL' && !internalId) { toast('Pick the internal colour (INTERNAL needs one)', 'warning'); return; }
     void run(() => http.post(`/colour-maps/style/${styleId}`, {
-      rows: pickColours.map((c) => ({ placement, buyer_color_id: c, internal_colour_id: Number(internalId), techpack_ref: techpack || null })),
+      rows: pickColours.map((c) => ({ placement, buyer_color_id: c, mapping_mode: mode, internal_colour_id: mode !== 'DIRECT' && internalId ? Number(internalId) : null, techpack_ref: techpack || null })),
     }), `${pickColours.length} draft mapping(s) added`).then(() => { setPickColours([]); setTechpack(''); });
   };
 
@@ -82,12 +90,23 @@ export default function StyleColourMapPage() {
   const [reasonAct, setReasonAct] = useState<ReasonAction>(null);
   const [reason, setReason] = useState('');
   const [reviseTo, setReviseTo] = useState('');
+  const [reviseMode, setReviseMode] = useState<MappingMode>('INTERNAL');
+  // a draft switched to INTERNAL without an internal colour is saved once the colour is picked
+  const [draftMode, setDraftMode] = useState<Record<number, MappingMode>>({});
+  const correctDraft = (r: any, nextMode: MappingMode, icId: number | null) => {
+    if (nextMode === 'INTERNAL' && !icId) { setDraftMode((p) => ({ ...p, [r.id]: nextMode })); toast('Now pick the internal colour', 'info'); return; }
+    void run(() => http.put(`/colour-maps/${r.id}`, { mapping_mode: nextMode, internal_colour_id: nextMode === 'DIRECT' ? null : icId }), 'Draft corrected')
+      .then(() => setDraftMode(({ [r.id]: _done, ...rest }) => rest));
+  };
   const doReason = () => {
     if (!reasonAct) return;
     if (reason.trim().length < 3) { toast('Give the reason', 'warning'); return; }
     const { kind, row } = reasonAct;
     const body: any = { reason: reason.trim() };
-    if (kind === 'revise' && reviseTo) body.internal_colour_id = Number(reviseTo);
+    if (kind === 'revise') {
+      if (reviseMode === 'INTERNAL' && !reviseTo) { toast('Pick the internal colour (INTERNAL needs one)', 'warning'); return; }
+      body.mapping_mode = reviseMode; body.internal_colour_id = reviseMode !== 'DIRECT' && reviseTo ? Number(reviseTo) : null;
+    }
     void run(() => http.post(`/colour-maps/${row.id}/${kind}`, body), kind === 'revise' ? 'New draft revision created — submit and approve it' : kind === 'reject' ? 'Sent back to draft' : 'Mapping inactivated')
       .then(() => { setReasonAct(null); setReason(''); setReviseTo(''); });
   };
@@ -113,7 +132,7 @@ export default function StyleColourMapPage() {
   });
   const unmapped = useQuery({
     queryKey: ['colour-maps', 'unmapped'],
-    queryFn: async () => (await http.get<{ data: { required: boolean; cad_lines: any[]; order_colours: any[] } }>('/colour-maps/report/unmapped')).data,
+    queryFn: async () => (await http.get<{ data: { cad_lines: any[]; conditional: any[]; styles: any[] } }>('/colour-maps/report/unmapped')).data,
     enabled: tab === 'UNMAPPED',
   });
 
@@ -123,10 +142,10 @@ export default function StyleColourMapPage() {
   return (
     <div className="space-y-4" id="style-colour-map-page">
       <PageHeader title="Style Colour Mapping" breadcrumb={['Masters', 'Style Colour Mapping']}
-        subtitle="Buyer colour (exact tech-pack name + code) → internal colour reference per style and placement. CAD plans fabric by the internal colour; the cut sheet prints all three."
+        subtitle="Optional — only for special colours. Every other colour is planned by the buyer colour and needs nothing here. The cut sheet always prints buyer name, buyer code and internal reference."
         actions={can('COLOR.CREATE') ? <Button variant="outline" onClick={() => setIcOpen(true)} id="scm-new-internal">+ Internal colour</Button> : undefined} />
 
-      <Tabs active={tab} onChange={setTab} tabs={[{ key: 'STYLE', label: 'Style mapping' }, { key: 'ALL', label: 'All mappings' }, { key: 'UNMAPPED', label: 'Unmapped colours' }]} />
+      <Tabs active={tab} onChange={setTab} tabs={[{ key: 'STYLE', label: 'Style mapping' }, { key: 'ALL', label: 'All mappings' }, { key: 'UNMAPPED', label: 'Pending & summary' }]} />
 
       {tab === 'STYLE' && (
         <div className="space-y-4">
@@ -141,16 +160,16 @@ export default function StyleColourMapPage() {
             {data.data && (
               <div className="text-small text-ink-secondary">
                 {data.data.style.buyer_name ? <>Buyer <strong className="text-ink">{data.data.style.buyer_name}</strong> · </> : null}
-                {data.data.in_use ? <Badge tone="green">CAD uses this mapping</Badge> : <Badge tone="gray">No mapping yet — CAD plans by the buyer colour</Badge>}
-                {data.data.required && <span className="ml-2">(company setting: mapping required for every style)</span>}
+                {data.data.in_use ? <Badge tone="green">Has special colours</Badge> : <Badge tone="gray">All colours DIRECT — nothing to map</Badge>}
               </div>
             )}
           </div>
 
           {styleId > 0 && canEdit && data.data && (
             <div className="card p-4 space-y-3" id="scm-add">
-              <div className="text-small font-bold text-ink">Add mapping rows (draft)</div>
-              <div className="grid gap-3 md:grid-cols-4">
+              <div className="text-small font-bold text-ink">Map a special colour (draft)</div>
+              <p className="text-small text-ink-secondary">Tick only the colours that need it. Colours you leave out stay DIRECT and never stop the CAD.</p>
+              <div className="grid gap-3 md:grid-cols-5">
                 <MasterValueSelect type="PLACEMENT" label="Placement" id="scm-placement" value={placement} onChange={setPlacement} />
                 <div className="md:col-span-1">
                   <span className="label">Buyer colours (exact tech-pack)</span>
@@ -166,12 +185,18 @@ export default function StyleColourMapPage() {
                   </div>
                 </div>
                 <label>
+                  <span className="label">Mode</span>
+                  <select className="input" id="scm-mode" value={mode} onChange={(e) => setMode(e.target.value as MappingMode)}>
+                    {MODES.map((m) => <option key={m.key} value={m.key}>{m.label}</option>)}
+                  </select>
+                </label>
+                <label>
                   <span className="label">Internal colour reference</span>
-                  <select className="input" id="scm-internal" value={internalId} onChange={(e) => setInternalId(e.target.value)}>
+                  <select className="input" id="scm-internal" disabled={mode === 'DIRECT'} value={mode === 'DIRECT' ? '' : internalId} onChange={(e) => setInternalId(e.target.value)}>
                     <option value="">— Select —</option>
                     {(internal.data ?? []).map((i: any) => <option key={i.id} value={i.id}>{i.label} [{i.code}]</option>)}
                   </select>
-                  <span className="text-micro text-ink-secondary">From the Internal Colour master — not typed</span>
+                  <span className="text-micro text-ink-secondary">{MODES.find((m) => m.key === mode)?.hint}</span>
                 </label>
                 <label>
                   <span className="label">Tech-pack reference</span>
@@ -184,12 +209,12 @@ export default function StyleColourMapPage() {
 
           {styleId > 0 && (
             <div className="card p-0 overflow-x-auto">
-              {data.isLoading ? <div className="p-4 text-small text-ink-muted">Loading…</div> : rows.length === 0 ? (
-                <EmptyState title="No mapping for this style" message="Add a row per placement: e.g. FRONT → WHITE AOP, BACK → the buyer colour." />
+              {data.isLoading ? <div className="p-4 text-small text-ink-muted">Loading…</div> : rows.length === 0 && !data.data?.colours.length ? (
+                <EmptyState title="No colours on this style" message="Add the colours to the style or its sales order first." />
               ) : (
                 <table className="w-full text-small border-collapse" id="scm-table">
                   <thead><tr className="bg-surface-muted border-b border-surface-border">
-                    <th className={th}>Placement</th><th className={th}>Buyer colour name</th><th className={th}>Buyer code</th><th className={th}>Tech-pack ref</th>
+                    <th className={th}>Placement</th><th className={th}>Buyer colour name</th><th className={th}>Buyer code</th><th className={th}>Tech-pack ref</th><th className={th}>Mode</th>
                     <th className={th}>Internal colour reference</th><th className={th}>Rev</th><th className={th}>Status</th><th className={th}>By</th><th className={th}>Actions</th>
                   </tr></thead>
                   <tbody className="divide-y divide-surface-divider">
@@ -201,11 +226,20 @@ export default function StyleColourMapPage() {
                         <td className={td}>{r.techpack_ref || '—'}</td>
                         <td className={td}>
                           {r.status === 'DRAFT' && canEdit ? (
-                            <select className="input py-1 text-small" value={r.internal_colour_id} data-scm-internal={r.id}
-                              onChange={(e) => void run(() => http.put(`/colour-maps/${r.id}`, { internal_colour_id: Number(e.target.value) }), 'Draft corrected')}>
+                            <select className="input py-1 text-small" value={draftMode[r.id] ?? r.mapping_mode} data-scm-mode={r.id}
+                              onChange={(e) => correctDraft(r, e.target.value as MappingMode, r.internal_colour_id)}>
+                              {MODES.map((m) => <option key={m.key} value={m.key}>{m.key}</option>)}
+                            </select>
+                          ) : <Badge tone={MODE_TONE[r.mapping_mode] ?? 'gray'}>{r.mapping_mode}</Badge>}
+                        </td>
+                        <td className={td}>
+                          {r.status === 'DRAFT' && canEdit ? (
+                            <select className="input py-1 text-small" value={r.internal_colour_id ?? ''} data-scm-internal={r.id} disabled={(draftMode[r.id] ?? r.mapping_mode) === 'DIRECT'}
+                              onChange={(e) => correctDraft(r, draftMode[r.id] ?? r.mapping_mode, Number(e.target.value) || null)}>
+                              <option value="">—</option>
                               {(internal.data ?? []).map((i: any) => <option key={i.id} value={i.id}>{i.label}</option>)}
                             </select>
-                          ) : (
+                          ) : !r.internal_colour_id ? <span className="text-ink-secondary">— (buyer colour)</span> : (
                             <span className="font-bold text-indigo-800">{r.internal_colour_name}{r.process_type ? <span className="ml-1 text-micro px-1 rounded bg-indigo-100">{r.process_type}</span> : null}</span>
                           )}
                           {r.change_reason && <div className="text-micro text-ink-secondary">Reason: {r.change_reason}</div>}
@@ -220,12 +254,23 @@ export default function StyleColourMapPage() {
                             {r.status === 'DRAFT' && canEdit && <Button size="sm" variant="outline" data-scm-act="submit" onClick={() => void run(() => http.post(`/colour-maps/${r.id}/submit`), 'Submitted for approval')}>Submit</Button>}
                             {['DRAFT', 'SUBMITTED'].includes(r.status) && canApprove && <Button size="sm" data-scm-act="approve" onClick={() => void run(() => http.post(`/colour-maps/${r.id}/approve`, {}), 'Approved')}>Approve</Button>}
                             {r.status === 'SUBMITTED' && canApprove && <Button size="sm" variant="outline" data-scm-act="reject" onClick={() => setReasonAct({ kind: 'reject', row: r })}>Reject</Button>}
-                            {r.status === 'APPROVED' && canEdit && <Button size="sm" variant="outline" data-scm-act="revise" onClick={() => { setReviseTo(String(r.internal_colour_id)); setReasonAct({ kind: 'revise', row: r }); }}>Revise</Button>}
+                            {r.status === 'APPROVED' && canEdit && <Button size="sm" variant="outline" data-scm-act="revise" onClick={() => { setReviseMode(r.mapping_mode); setReviseTo(String(r.internal_colour_id ?? '')); setReasonAct({ kind: 'revise', row: r }); }}>Revise</Button>}
                             {r.status !== 'INACTIVE' && (r.status === 'APPROVED' ? canApprove : canEdit) && <Button size="sm" variant="ghost" data-scm-act="inactivate" onClick={() => setReasonAct({ kind: 'inactivate', row: r })}>Inactivate</Button>}
                             {['DRAFT', 'SUBMITTED'].includes(r.status) && !r.approved_at && canEdit && <Button size="sm" variant="ghost" data-scm-act="delete" onClick={() => void run(() => http.del(`/colour-maps/${r.id}`), 'Draft deleted')}>Delete</Button>}
                             <Button size="sm" variant="ghost" data-scm-act="history" onClick={() => setHistoryId(r.id)}>History</Button>
                           </div>
                         </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                  {/* what a colour without a row does — nothing has to be entered for it */}
+                  <tbody className="divide-y divide-surface-divider border-t border-surface-border" id="scm-defaults">
+                    {(data.data?.colours ?? []).map((c) => (
+                      <tr key={c.color_id} data-scm-default={c.color_name} className="bg-surface-muted/40">
+                        <td className={`${td} text-ink-secondary`}>{rows.some((r: any) => r.buyer_color_id === c.color_id && r.status !== 'INACTIVE') ? 'All other placements' : 'All placements'}</td>
+                        <td className={`${td} font-bold`}>{c.color_name}</td><td className={`${td} tabular-nums`}>{c.color_code || '—'}</td><td className={td}>—</td>
+                        <td className={td}><Badge tone="gray">DIRECT</Badge></td><td className={`${td} text-ink-secondary`}>— (buyer colour)</td>
+                        <td className={td}>—</td><td className={`${td} text-ink-secondary`} colSpan={3}>Default, no approval needed</td>
                       </tr>
                     ))}
                   </tbody>
@@ -242,14 +287,15 @@ export default function StyleColourMapPage() {
           <table className="w-full text-small border-collapse">
             <thead><tr className="bg-surface-muted border-b border-surface-border">
               <th className={th}>Style</th><th className={th}>Buyer</th><th className={th}>Placement</th><th className={th}>Buyer colour name</th><th className={th}>Buyer code</th>
-              <th className={th}>Internal colour</th><th className={th}>Process</th><th className={th}>Rev</th><th className={th}>Status</th>
+              <th className={th}>Mode</th><th className={th}>Internal colour</th><th className={th}>Process</th><th className={th}>Rev</th><th className={th}>Status</th>
             </tr></thead>
             <tbody className="divide-y divide-surface-divider">
               {(all.data ?? []).map((r: any) => (
                 <tr key={r.id} className="hover:bg-surface-muted/60 cursor-pointer" onClick={() => { setSp({ style: String(r.style_id) }); setTab('STYLE'); }}>
                   <td className={`${td} font-semibold text-brand-700`}>{r.style_code}</td><td className={td}>{r.buyer_name || '—'}</td><td className={td}>{r.placement}</td>
                   <td className={`${td} font-bold`}>{r.buyer_colour_name}</td><td className={`${td} tabular-nums`}>{r.buyer_colour_code || '—'}</td>
-                  <td className={`${td} font-bold text-indigo-800`}>{r.internal_colour_name}</td><td className={td}>{r.process_type || '—'}</td>
+                  <td className={td}><Badge tone={MODE_TONE[r.mapping_mode] ?? 'gray'}>{r.mapping_mode}</Badge></td>
+                  <td className={`${td} font-bold text-indigo-800`}>{r.internal_colour_name || '—'}</td><td className={td}>{r.process_type || '—'}</td>
                   <td className={`${td} tabular-nums`}>{r.revision_no}</td><td className={td}><Badge tone={STATUS_TONE[r.status] ?? 'gray'}>{r.status}</Badge></td>
                 </tr>
               ))}
@@ -262,7 +308,7 @@ export default function StyleColourMapPage() {
       {tab === 'UNMAPPED' && (
         <div className="space-y-4" id="scm-unmapped">
           <div className="card p-0 overflow-x-auto">
-            <div className="p-3 text-small font-bold">CAD markers waiting for a mapping {unmapped.data?.required ? '(mapping required for every style)' : '(styles that use the mapping)'}</div>
+            <div className="p-3 text-small font-bold">Special colours that stop a CAD</div>
             <table className="w-full text-small border-collapse">
               <thead><tr className="bg-surface-muted border-b border-surface-border">
                 <th className={th}>CAD</th><th className={th}>IO</th><th className={th}>Style</th><th className={th}>Marker</th><th className={th}>Placement</th><th className={th}>Buyer colour</th><th className={th}>Why</th>
@@ -275,7 +321,7 @@ export default function StyleColourMapPage() {
                     <td className={`${td} cursor-pointer text-brand-700`} onClick={() => { setSp({ style: String(l.style_id) }); setTab('STYLE'); }}>{l.style_code}</td>
                     <td className={td}>{l.marker_ref}</td><td className={td}>{l.placement || '—'}</td>
                     <td className={`${td} font-bold`}>{l.buyer_colour_name}{l.buyer_colour_code ? ` · ${l.buyer_colour_code}` : ''}</td>
-                    <td className={`${td} text-red-700`}>{({ NO_PLACEMENT: 'marker has no placement', UNMAPPED: 'no approved mapping', PENDING_APPROVAL: 'waiting for approval' } as Record<string, string>)[l.state] ?? l.state}</td>
+                    <td className={`${td} text-red-700`}>{({ NO_PLACEMENT: 'marker has no placement', PENDING_APPROVAL: 'internal colour waits for approval' } as Record<string, string>)[l.state] ?? l.state}</td>
                   </tr>
                 ))}
               </tbody>
@@ -283,18 +329,34 @@ export default function StyleColourMapPage() {
             {!unmapped.isLoading && !(unmapped.data?.cad_lines ?? []).length && <div className="p-4 text-small text-ink-muted">Nothing waiting</div>}
           </div>
           <div className="card p-0 overflow-x-auto">
-            <div className="p-3 text-small font-bold">Order colours with no approved mapping</div>
+            <div className="p-3 text-small font-bold">CONDITIONAL colours without an internal colour <span className="font-normal text-ink-secondary">(allowed — planned by the buyer colour)</span></div>
             <table className="w-full text-small border-collapse">
-              <thead><tr className="bg-surface-muted border-b border-surface-border"><th className={th}>Style</th><th className={th}>Buyer colour</th><th className={th}>Buyer code</th></tr></thead>
+              <thead><tr className="bg-surface-muted border-b border-surface-border"><th className={th}>Style</th><th className={th}>Placement</th><th className={th}>Buyer colour</th><th className={th}>Buyer code</th><th className={th}>Status</th></tr></thead>
               <tbody className="divide-y divide-surface-divider">
-                {(unmapped.data?.order_colours ?? []).map((c: any, i: number) => (
-                  <tr key={i} className="hover:bg-surface-muted/60 cursor-pointer" onClick={() => { setSp({ style: String(c.style_id) }); setTab('STYLE'); }}>
-                    <td className={`${td} text-brand-700 font-semibold`}>{c.style_code}</td><td className={`${td} font-bold`}>{c.color_name}</td><td className={`${td} tabular-nums`}>{c.color_code || '—'}</td>
+                {(unmapped.data?.conditional ?? []).map((c: any) => (
+                  <tr key={c.id} className="hover:bg-surface-muted/60 cursor-pointer" onClick={() => { setSp({ style: String(c.style_id) }); setTab('STYLE'); }}>
+                    <td className={`${td} text-brand-700 font-semibold`}>{c.style_code}</td><td className={td}>{c.placement}</td><td className={`${td} font-bold`}>{c.buyer_colour_name}</td>
+                    <td className={`${td} tabular-nums`}>{c.buyer_colour_code || '—'}</td><td className={td}><Badge tone={STATUS_TONE[c.status] ?? 'gray'}>{c.status}</Badge></td>
                   </tr>
                 ))}
               </tbody>
             </table>
-            {!unmapped.isLoading && !(unmapped.data?.order_colours ?? []).length && <div className="p-4 text-small text-ink-muted">Nothing unmapped</div>}
+            {!unmapped.isLoading && !(unmapped.data?.conditional ?? []).length && <div className="p-4 text-small text-ink-muted">None</div>}
+          </div>
+          <div className="card p-0 overflow-x-auto">
+            <div className="p-3 text-small font-bold">Styles with mapping rows <span className="font-normal text-ink-secondary">(styles not listed are fully DIRECT)</span></div>
+            <table className="w-full text-small border-collapse">
+              <thead><tr className="bg-surface-muted border-b border-surface-border"><th className={th}>Style</th><th className={th}>INTERNAL</th><th className={th}>CONDITIONAL</th><th className={th}>DIRECT rows</th><th className={th}>Waiting for approval</th></tr></thead>
+              <tbody className="divide-y divide-surface-divider">
+                {(unmapped.data?.styles ?? []).map((s: any) => (
+                  <tr key={s.style_id} className="hover:bg-surface-muted/60 cursor-pointer" onClick={() => { setSp({ style: String(s.style_id) }); setTab('STYLE'); }}>
+                    <td className={`${td} text-brand-700 font-semibold`}>{s.style_code}</td>
+                    {['internal_count', 'conditional_count', 'direct_count', 'open_count'].map((k) => <td key={k} className={`${td} tabular-nums`}>{Number(s[k]) || 0}</td>)}
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+            {!unmapped.isLoading && !(unmapped.data?.styles ?? []).length && <div className="p-4 text-small text-ink-muted">No style has a mapping</div>}
           </div>
         </div>
       )}
@@ -312,12 +374,20 @@ export default function StyleColourMapPage() {
 
       <Modal open={!!reasonAct} onClose={() => setReasonAct(null)}
         title={reasonAct?.kind === 'revise' ? 'Revise approved mapping' : reasonAct?.kind === 'reject' ? 'Reject mapping' : 'Inactivate mapping'}
-        subtitle={reasonAct ? `${reasonAct.row.placement} · ${reasonAct.row.buyer_colour_name} → ${reasonAct.row.internal_colour_name} (rev ${reasonAct.row.revision_no})` : undefined}
+        subtitle={reasonAct ? `${reasonAct.row.placement} · ${reasonAct.row.buyer_colour_name} → ${reasonAct.row.internal_colour_name || 'buyer colour'} (rev ${reasonAct.row.revision_no})` : undefined}
         footer={<><Button variant="outline" onClick={() => setReasonAct(null)}>Cancel</Button><Button onClick={doReason} loading={busy} id="scm-reason-ok">OK</Button></>}>
         <div className="space-y-3">
           {reasonAct?.kind === 'revise' && (
+            <label><span className="label">Mode</span>
+              <select className="input" id="scm-revise-mode" value={reviseMode} onChange={(e) => setReviseMode(e.target.value as MappingMode)}>
+                {MODES.map((m) => <option key={m.key} value={m.key}>{m.label}</option>)}
+              </select>
+            </label>
+          )}
+          {reasonAct?.kind === 'revise' && (
             <label><span className="label">New internal colour</span>
-              <select className="input" id="scm-revise-internal" value={reviseTo} onChange={(e) => setReviseTo(e.target.value)}>
+              <select className="input" id="scm-revise-internal" disabled={reviseMode === 'DIRECT'} value={reviseMode === 'DIRECT' ? '' : reviseTo} onChange={(e) => setReviseTo(e.target.value)}>
+                <option value="">—</option>
                 {(internal.data ?? []).map((i: any) => <option key={i.id} value={i.id}>{i.label}</option>)}
               </select>
               <span className="text-micro text-ink-secondary">CADs already approved keep the mapping they were released with.</span>
@@ -334,7 +404,7 @@ export default function StyleColourMapPage() {
               <thead><tr className="bg-surface-muted"><th className={th}>Rev</th><th className={th}>Internal colour</th><th className={th}>Status</th><th className={th}>Approved</th><th className={th}>Reason</th></tr></thead>
               <tbody className="divide-y divide-surface-divider">
                 {(history.data?.revisions ?? []).map((r: any) => (
-                  <tr key={r.id}><td className={td}>{r.revision_no}</td><td className={`${td} font-bold`}>{r.internal_colour_name}</td><td className={td}><Badge tone={STATUS_TONE[r.status] ?? 'gray'}>{r.status}</Badge></td>
+                  <tr key={r.id}><td className={td}>{r.revision_no}</td><td className={`${td} font-bold`}>{r.internal_colour_name || '—'} <Badge tone={MODE_TONE[r.mapping_mode] ?? 'gray'}>{r.mapping_mode}</Badge></td><td className={td}><Badge tone={STATUS_TONE[r.status] ?? 'gray'}>{r.status}</Badge></td>
                     <td className={td}>{r.approved_by_name ? `${r.approved_by_name} · ${fmtDate(r.approved_at)}` : '—'}</td><td className={td}>{r.change_reason || '—'}</td></tr>
                 ))}
               </tbody>

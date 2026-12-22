@@ -91,13 +91,6 @@ SELECT c.id, t.ty, t.val, t.so FROM mst_company c JOIN (
   UNION ALL SELECT 'COLOUR_PROCESS', 'MELANGE', 5 UNION ALL SELECT 'COLOUR_PROCESS', 'GREIGE', 6
   UNION ALL SELECT 'COLOUR_PROCESS', 'PRINT', 7 UNION ALL SELECT 'COLOUR_PROCESS', 'OTHER', 8) t;
 
--- 0 = the mapping is checked for styles that have one (others plan by the buyer colour, as before);
--- 1 = every CAD needs an approved mapping for each marker placement × colour before approval
-INSERT IGNORE INTO cfg_system_setting (company_id, setting_key, setting_value, description)
-SELECT id, 'CAD_COLOUR_MAPPING_REQUIRED', '0',
-       'CAD approval: 1 = every style needs an approved buyer → internal colour mapping per marker placement; 0 = only styles that have a mapping are checked'
-  FROM mst_company;
-
 -- permissions: view / edit (merchandiser, CAD) / approve
 INSERT INTO mst_permission (module_id, permission_code, permission_name)
 SELECT m.id, t.code, t.name FROM mst_module m

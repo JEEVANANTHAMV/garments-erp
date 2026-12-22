@@ -1,70 +1,75 @@
 import { query, queryOne } from '../config/db.js';
-import { settingFlag } from './inwardControls.js';
 
 /**
- * Buyer → internal colour mapping (client SRS "Buyer & Internal Colour Mapping — CAD Fabric Program to Cut Sheet",
- * voice note 19-Dec-2026, CP-3156: the buyer gives PAGEANT BLUE / OVERLAND TREK-AMAZON STRIPE, but the FRONT panel is
- * white fabric printed AOP — CAD must plan "WHITE AOP" fabric for it, while the cut sheet still shows the buyer's
- * exact colour name + code).
+ * Buyer → internal colour mapping — OPTIONAL (client SRS "Optional Buyer & Internal Colour Mapping" + voice notes
+ * 22-Dec-2026, F3156: only the FRONT panel of PAGEANT BLUE is white fabric printed AOP; OVERLAND TREK / AMAZON STRIPE
+ * is planned by its own colour and needs no mapping).
  *
- * A CAD marker has a placement (FRONT / BACK …); each colourway of the marker is a buyer (order) colour. The approved
- * mapping Style + Placement + Buyer colour → Internal colour gives the colour the fabric program is grouped by.
- *
- * The mapping is "in use" for a style when the style has any mapping row (not inactive), or for every style when the
- * company setting CAD_COLOUR_MAPPING_REQUIRED = 1. A style that does not use it plans by the buyer colour, as before.
+ * A CAD marker has a placement (FRONT / BACK …); each colourway of the marker is a buyer (order) colour. The colour the
+ * fabric program is planned by:
+ *   no row / DIRECT          → the buyer colour (nothing to set up)
+ *   INTERNAL, approved       → the internal colour (e.g. WHITE AOP)
+ *   CONDITIONAL, approved    → the internal colour when one is given, else the buyer colour
+ * CAD release is blocked only for a colour that was explicitly given an internal colour and is not ready: the mapping
+ * is not approved yet, or the marker has no placement so it cannot be told whether the mapping applies.
  * The same rules run in the CAD screen (web/src/pages/production/cadColourMap.ts) — keep the two in step.
  */
 
+export const MAPPING_MODES = ['DIRECT', 'INTERNAL', 'CONDITIONAL'] as const;
+export type MappingMode = (typeof MAPPING_MODES)[number];
+
 export interface ApprovedMap {
   id: number; placement: string; buyer_color_id: number; buyer_colour_name: string; buyer_colour_code: string | null;
-  internal_colour_id: number; internal_colour_code: string; internal_colour_name: string; process_type: string | null;
+  mapping_mode: MappingMode;
+  internal_colour_id: number | null; internal_colour_code: string | null; internal_colour_name: string | null; process_type: string | null;
   revision_no: number; techpack_ref: string | null;
 }
 
-export type ColourLineState = 'MAPPED' | 'UNMAPPED' | 'PENDING_APPROVAL' | 'NO_PLACEMENT' | 'NOT_REQUIRED';
+export type ColourLineState = 'MAPPED' | 'DIRECT' | 'PENDING_APPROVAL' | 'NO_PLACEMENT';
 
 export interface CadColourLine {
   marker_ref: string; fabric_type: string; placement: string | null;
   buyer_colour_name: string; buyer_colour_code: string | null;
+  mapping_mode: MappingMode; resolved_source: 'BUYER' | 'INTERNAL'; planning_colour: string; order_pcs: number;
   internal_colour_id: number | null; internal_colour_code: string | null; internal_colour_name: string | null;
   process_type: string | null; map_id: number | null; revision_no: number | null; state: ColourLineState;
 }
 
 export const normPlacement = (v: unknown) => String(v ?? '').trim().toUpperCase().replace(/\s+/g, ' ');
 const up = (v: unknown) => String(v ?? '').trim().toUpperCase();
+const keyOf = (placement: unknown, colour: unknown) => `${normPlacement(placement)}|${up(colour)}`;
 
-export async function mappingRequired(cid: number) {
-  return settingFlag(cid, 'CAD_COLOUR_MAPPING_REQUIRED', false);
-}
-
-/** true when CAD of this style must resolve every marker colour through an approved mapping. */
+/** true when the style has a special (INTERNAL / CONDITIONAL) colour row — only then the CAD shows the mapping. */
 export async function mappingInUse(cid: number, styleId: number): Promise<boolean> {
-  if (await mappingRequired(cid)) return true;
   const r = await queryOne<{ n: number }>(
-    `SELECT COUNT(*) n FROM mst_style_colour_map WHERE company_id = ? AND style_id = ? AND status <> 'INACTIVE'`, [cid, styleId]);
+    `SELECT COUNT(*) n FROM mst_style_colour_map WHERE company_id = ? AND style_id = ? AND status <> 'INACTIVE' AND mapping_mode <> 'DIRECT'`, [cid, styleId]);
   return Number(r?.n) > 0;
 }
 
 export async function approvedMaps(cid: number, styleId: number): Promise<ApprovedMap[]> {
   return query<ApprovedMap>(
-    `SELECT m.id, m.placement, m.buyer_color_id, m.buyer_colour_name, m.buyer_colour_code, m.internal_colour_id,
+    `SELECT m.id, m.placement, m.buyer_color_id, m.buyer_colour_name, m.buyer_colour_code, m.mapping_mode, m.internal_colour_id,
             ic.colour_code AS internal_colour_code, ic.colour_name AS internal_colour_name, ic.process_type,
             m.revision_no, m.techpack_ref
-       FROM mst_style_colour_map m JOIN mst_internal_colour ic ON ic.id = m.internal_colour_id
+       FROM mst_style_colour_map m LEFT JOIN mst_internal_colour ic ON ic.id = m.internal_colour_id
       WHERE m.company_id = ? AND m.style_id = ? AND m.status = 'APPROVED'
       ORDER BY m.placement, m.buyer_colour_name`, [cid, styleId]);
 }
 
-/** Resolve every marker colourway with pieces to its internal colour. */
+/** Resolve every marker colourway with pieces to the colour the fabric is planned by. */
 export async function resolveCadColours(cid: number, styleId: number, markers: any[]): Promise<{ inUse: boolean; lines: CadColourLine[]; problems: string[] }> {
   const inUse = await mappingInUse(cid, styleId);
   const maps = await approvedMaps(cid, styleId);
-  const pending = await query<{ placement: string; buyer_colour_name: string }>(
-    `SELECT placement, buyer_colour_name FROM mst_style_colour_map WHERE company_id = ? AND style_id = ? AND status IN ('DRAFT', 'SUBMITTED')`, [cid, styleId]);
+  const open = await query<{ placement: string; buyer_colour_name: string; mapping_mode: MappingMode; internal_colour_id: number | null }>(
+    `SELECT placement, buyer_colour_name, mapping_mode, internal_colour_id FROM mst_style_colour_map
+      WHERE company_id = ? AND style_id = ? AND status IN ('DRAFT', 'SUBMITTED')`, [cid, styleId]);
   const codes = await query<{ color_name: string; color_code: string }>(`SELECT color_name, color_code FROM mst_color WHERE company_id = ?`, [cid]);
   const codeOf = new Map(codes.map((c) => [up(c.color_name), c.color_code]));
-  const byKey = new Map(maps.map((m) => [`${normPlacement(m.placement)}|${up(m.buyer_colour_name)}`, m]));
-  const pend = new Set(pending.map((p) => `${normPlacement(p.placement)}|${up(p.buyer_colour_name)}`));
+  const byKey = new Map(maps.map((m) => [keyOf(m.placement, m.buyer_colour_name), m]));
+  // given an internal colour, never approved so far (an open revision leaves the approved row in force)
+  const pending = new Map(open.filter((o) => o.internal_colour_id && !byKey.has(keyOf(o.placement, o.buyer_colour_name)))
+    .map((o) => [keyOf(o.placement, o.buyer_colour_name), o]));
+  const special = new Set([...maps.filter((m) => m.internal_colour_id), ...pending.values()].map((m) => up(m.buyer_colour_name)));
 
   const lines: CadColourLine[] = [];
   for (const mk of Array.isArray(markers) ? markers : []) {
@@ -73,37 +78,48 @@ export async function resolveCadColours(cid: number, styleId: number, markers: a
       const pcs = (Array.isArray(cw?.quantities) ? cw.quantities : []).reduce((a: number, q: any) => a + (Number(q) || 0), 0);
       const name = String(cw?.color_name ?? '').trim();
       if (!(pcs > 0) || !name) continue;
-      const hit = placement ? byKey.get(`${placement}|${up(name)}`) : undefined;
-      const state: ColourLineState = !inUse ? 'NOT_REQUIRED' : !placement ? 'NO_PLACEMENT' : hit ? 'MAPPED'
-        : pend.has(`${placement}|${up(name)}`) ? 'PENDING_APPROVAL' : 'UNMAPPED';
+      const row = placement ? byKey.get(keyOf(placement, name)) : undefined;
+      const wait = placement ? pending.get(keyOf(placement, name)) : undefined;
+      const hit = row?.internal_colour_id ? row : undefined;
+      const state: ColourLineState = hit ? 'MAPPED' : wait ? 'PENDING_APPROVAL' : !placement && special.has(up(name)) ? 'NO_PLACEMENT' : 'DIRECT';
       lines.push({
         marker_ref: String(mk?.marker_ref ?? ''), fabric_type: String(mk?.fabric_type || 'Main Fabric'), placement,
-        buyer_colour_name: hit?.buyer_colour_name ?? name, buyer_colour_code: hit?.buyer_colour_code ?? codeOf.get(up(name)) ?? null,
+        buyer_colour_name: row?.buyer_colour_name ?? name, buyer_colour_code: row?.buyer_colour_code ?? codeOf.get(up(name)) ?? null,
+        mapping_mode: row?.mapping_mode ?? wait?.mapping_mode ?? 'DIRECT', resolved_source: hit ? 'INTERNAL' : 'BUYER',
+        planning_colour: hit?.internal_colour_name ?? name, order_pcs: pcs,
         internal_colour_id: hit ? Number(hit.internal_colour_id) : null, internal_colour_code: hit?.internal_colour_code ?? null,
         internal_colour_name: hit?.internal_colour_name ?? null, process_type: hit?.process_type ?? null,
-        map_id: hit ? Number(hit.id) : null, revision_no: hit ? Number(hit.revision_no) : null, state,
+        map_id: row ? Number(row.id) : null, revision_no: row ? Number(row.revision_no) : null, state,
       });
     }
   }
-  const why: Record<string, string> = {
-    NO_PLACEMENT: 'no placement on the marker', UNMAPPED: 'no approved colour mapping', PENDING_APPROVAL: 'colour mapping waits for approval',
+  const why: Partial<Record<ColourLineState, string>> = {
+    NO_PLACEMENT: 'this colour has an internal colour for some placements — set the marker placement',
+    PENDING_APPROVAL: 'internal colour waits for approval',
   };
-  const problems = lines.filter((l) => l.state !== 'MAPPED' && l.state !== 'NOT_REQUIRED')
+  const problems = lines.filter((l) => why[l.state])
     .map((l) => `Marker ${l.marker_ref}${l.placement ? ` (${l.placement})` : ''} · ${l.buyer_colour_name}: ${why[l.state]}`);
   return { inUse, lines, problems: [...new Set(problems)] };
 }
 
 /**
- * The saved fabric program must be grouped by the mapped internal colours (it is worked out on the CAD screen when
- * "Calculate" runs). A mapping approved after the last calculation leaves it planned by the buyer colour — refuse.
+ * The saved fabric program must be planned by the colours the markers resolve to now (it is worked out on the CAD
+ * screen when "Calculate" runs). A mapping approved, changed or removed after the last calculation leaves it on the
+ * old colour — refuse. A CAD without any internal colour is not checked.
  */
 export function fabricProgramMismatches(lines: CadColourLine[], fabricProgram: any[]): string[] {
-  const fp = (Array.isArray(fabricProgram) ? fabricProgram : []).map((r) => `${up(r?.fabric_type || 'Main Fabric')}|${up(r?.color_name)}`);
-  const have = new Set(fp);
+  const fp = Array.isArray(fabricProgram) ? fabricProgram : [];
+  const rowKey = (fabric: unknown, colour: unknown) => `${up(fabric || 'Main Fabric')}|${up(colour)}`;
+  const internalRows = fp.filter((r) => r?.internal_colour_name && Number(r?.order_qty_pcs) > 0);
+  if (!internalRows.length && !lines.some((l) => l.state === 'MAPPED')) return [];
+  const have = new Set(fp.map((r) => rowKey(r?.fabric_type, r?.color_name)));
   const out = new Set<string>();
   for (const l of lines) {
-    if (l.state !== 'MAPPED') continue;
-    if (!have.has(`${up(l.fabric_type)}|${up(l.internal_colour_name)}`)) out.add(`${l.fabric_type} · ${l.internal_colour_name} (marker ${l.marker_ref})`);
+    if (!have.has(rowKey(l.fabric_type, l.planning_colour))) out.add(`${l.fabric_type} · ${l.planning_colour} (marker ${l.marker_ref})`);
+  }
+  const mapped = new Set(lines.filter((l) => l.state === 'MAPPED').map((l) => rowKey(l.fabric_type, l.internal_colour_name)));
+  for (const r of internalRows) {
+    if (!mapped.has(rowKey(r.fabric_type, r.internal_colour_name))) out.add(`${r.fabric_type} · ${r.internal_colour_name} is no longer mapped`);
   }
   return [...out];
 }
