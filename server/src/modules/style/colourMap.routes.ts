@@ -6,6 +6,9 @@ import { BadRequest, Conflict, NotFound, Forbidden } from '../../core/errors.js'
 import { requirePermission, requireAny } from '../../middleware/auth.js';
 import { audit } from '../../core/audit.js';
 import { approvedMaps, mappingInUse, MAPPING_MODES, normPlacement, resolveCadColours, type MappingMode } from '../../core/colourMap.js';
+import { colourReport } from './colourReports.js';
+import { parseTechPack } from './techPackColours.js';
+import { styleSizes } from './style.routes.js';
 
 /**
  * Style colour mapping — Style + Placement + Buyer colour → mode + Internal colour (client SRS "Optional Buyer &
@@ -76,18 +79,19 @@ const snapshot = (r: any) => r && ({
   mapping_mode: r.mapping_mode, internal_colour_id: r.internal_colour_id, techpack_ref: r.techpack_ref, remarks: r.remarks, revision_no: r.revision_no, status: r.status,
 });
 
-/** buyer (order) colours of a style: its SKU colours and the colours on its sales order lines */
+/** buyer (order) colours of a style: its colourways (tech pack), its SKU colours and the colours on its sales order lines */
 async function styleColours(cid: number, styleId: number) {
   return query<any>(
     `SELECT c.id AS color_id, c.color_name, c.color_code FROM mst_color c
       WHERE c.company_id = ? AND c.id IN (
-              SELECT k.color_id FROM mst_style_sku k WHERE k.style_id = ? AND k.is_active = 1
+              SELECT sc.color_id FROM map_style_color sc WHERE sc.style_id = ?
+              UNION SELECT k.color_id FROM mst_style_sku k WHERE k.style_id = ? AND k.is_active = 1
               UNION SELECT l.color_id FROM trx_sales_order_line l JOIN trx_sales_order so ON so.id = l.so_id
                      WHERE so.company_id = ? AND so.is_deleted = 0 AND l.style_id = ? AND l.color_id IS NOT NULL
               UNION SELECT k2.color_id FROM trx_sales_order_line l2 JOIN trx_sales_order so2 ON so2.id = l2.so_id
                      JOIN trx_sales_order_sku s2 ON s2.so_line_id = l2.id JOIN mst_style_sku k2 ON k2.id = s2.sku_id
                      WHERE so2.company_id = ? AND so2.is_deleted = 0 AND l2.style_id = ?)
-      ORDER BY c.color_name`, [cid, styleId, cid, styleId, cid, styleId]);
+      ORDER BY c.color_name`, [cid, styleId, styleId, cid, styleId, cid, styleId]);
 }
 
 /* ------------------------------------------------------------------ list / report (before the :id routes) */
@@ -145,11 +149,19 @@ colourMapRouter.get('/colour-maps/report/unmapped', requirePermission('COLOUR_MA
             COUNT(DISTINCT IF(m.mapping_mode = 'INTERNAL', CONCAT(m.placement, '|', m.buyer_color_id), NULL)) AS internal_count,
             COUNT(DISTINCT IF(m.mapping_mode = 'CONDITIONAL', CONCAT(m.placement, '|', m.buyer_color_id), NULL)) AS conditional_count,
             COUNT(DISTINCT IF(m.mapping_mode = 'DIRECT', CONCAT(m.placement, '|', m.buyer_color_id), NULL)) AS direct_count,
-            SUM(m.status IN ('DRAFT', 'SUBMITTED')) AS open_count
+            SUM(m.status IN ('DRAFT', 'SUBMITTED') AND (m.mapping_mode <> 'DIRECT' OR m.supersedes_id IS NOT NULL)) AS open_count
        FROM mst_style_colour_map m JOIN mst_style st ON st.id = m.style_id
       WHERE m.company_id = ? AND m.status <> 'INACTIVE'
       GROUP BY m.style_id, st.style_code ORDER BY st.style_code LIMIT 2000`, [cid]);
   res.json({ data: { cad_lines: cadLines, conditional, styles } });
+}));
+
+/** GET /colour-maps/report/cad?search=&status=APPROVED|OPEN&style_id= — consumption by resolved colour, cut sheet identity, CAD vs cut sheet */
+colourMapRouter.get('/colour-maps/report/cad', requireAny('COLOUR_MAP.VIEW', 'PRODUCTION.VIEW', 'REPORT.VIEW'), ah(async (req, res) => {
+  const q = z.object({
+    search: z.string().trim().max(80).optional(), status: z.enum(['APPROVED', 'OPEN']).optional(), style_id: z.coerce.number().int().positive().optional(),
+  }).parse(req.query);
+  res.json({ data: await colourReport(req.user!.companyId, { search: q.search, status: q.status, styleId: q.style_id }) });
 }));
 
 /* ------------------------------------------------------------------ one style */
@@ -219,6 +231,129 @@ colourMapRouter.post('/colour-maps/style/:styleId', requirePermission('COLOUR_MA
   });
   await audit(req, 'mst_style_colour_map', ids[0], 'INSERT', undefined, { style_id: styleId, ids });
   res.status(201).json({ data: { ids } });
+}));
+
+/* ------------------------------------------------------------------ tech-pack import (buyer colours → DIRECT) */
+
+const techRow = z.object({
+  name: z.string().trim().max(200), code: z.string().trim().max(200).nullish(), pantone: z.string().trim().max(200).nullish(), placement: z.string().trim().max(80).nullish(),
+});
+type TechRow = z.infer<typeof techRow>;
+const key = (v: unknown) => String(v ?? '').trim().toUpperCase();
+
+/**
+ * What the import would do with each line. The colour master is the buyer colour: a name already there is used as it is
+ * (never overwritten), a new name needs the buyer's code. CAD finds a colour by its name, so one name = one colour.
+ */
+async function checkTechRows(cid: number, styleId: number, rows: TechRow[]) {
+  const master = await query<any>(`SELECT id, color_name, color_code, is_active FROM mst_color WHERE company_id = ? ORDER BY is_active DESC, id`, [cid]);
+  const onStyle = new Set((await styleColours(cid, styleId)).map((c) => Number(c.color_id)));
+  const maps = new Set((await query<any>(`SELECT placement, buyer_color_id FROM mst_style_colour_map WHERE company_id = ? AND style_id = ? AND status <> 'INACTIVE'`, [cid, styleId]))
+    .map((m) => `${normPlacement(m.placement)}|${m.buyer_color_id}`));
+  const newByName = new Map<string, string>(); const newByCode = new Map<string, string>(); const seen = new Set<string>();
+  return rows.map((r) => {
+    const name = r.name.trim(); const code = (r.code ?? '').trim(); const placement = normPlacement(r.placement);
+    const base = { name, code, pantone: (r.pantone ?? '').trim(), placement, color_id: null as number | null, on_style: false, adds_row: false };
+    const bad = (message: string) => ({ ...base, status: 'ERROR' as const, message });
+    if (!name) return bad('Enter the buyer colour name');
+    const dup = `${key(name)}|${placement}`;
+    if (seen.has(dup)) return { ...base, status: 'DUPLICATE' as const, message: 'Same colour and placement as a line above — skipped' };
+    seen.add(dup);
+    const named = master.filter((c) => key(c.color_name) === key(name));
+    const hit = named.find((c) => Number(c.is_active) && key(c.color_code) === key(code)) ?? named.find((c) => onStyle.has(Number(c.id))) ?? named[0];
+    if (hit) {
+      if (!Number(hit.is_active)) return bad(`${hit.color_name} is inactive in the colour master — activate it first`);
+      const id = Number(hit.id);
+      return { ...base, status: 'EXISTS' as const, color_id: id, on_style: onStyle.has(id), adds_row: !!placement && !maps.has(`${placement}|${id}`),
+        message: code && key(hit.color_code) !== key(code) ? `Already in the colour master with code ${hit.color_code} — that code is kept` : 'In the colour master' };
+    }
+    if (!code) return bad('New colour — enter the buyer colour code');
+    if (name.length > 80) return bad('Colour name is over 80 characters');
+    if (code.length > 30) return bad('Colour code is over 30 characters');
+    const taken = master.find((c) => key(c.color_code) === key(code));
+    if (taken) return bad(`Code ${code} already belongs to ${taken.color_name}`);
+    if (newByName.has(key(name)) && newByName.get(key(name)) !== key(code)) return bad('The same colour has another code in a line above');
+    if (newByCode.has(key(code)) && newByCode.get(key(code)) !== key(name)) return bad('The same code is used for another colour in a line above');
+    newByName.set(key(name), key(code)); newByCode.set(key(code), key(name));
+    return { ...base, status: 'NEW' as const, adds_row: !!placement, message: 'New buyer colour' };
+  });
+}
+
+async function ownStyle(cid: number, styleId: number) {
+  const st = await queryOne<any>(`SELECT id, buyer_id, style_code FROM mst_style WHERE id = ? AND company_id = ? AND is_deleted = 0`, [styleId, cid]);
+  if (!st) throw NotFound('Style not found');
+  return st;
+}
+
+/** POST /colour-maps/style/:styleId/techpack/parse { file_name, file_data (base64) } | { text } — read the colours; saves nothing */
+colourMapRouter.post('/colour-maps/style/:styleId/techpack/parse', requirePermission('COLOUR_MAP.EDIT'), ah(async (req, res) => {
+  const cid = req.user!.companyId; const styleId = z.coerce.number().int().positive().parse(req.params.styleId);
+  const b = z.object({ file_name: z.string().max(255).nullish(), file_data: z.string().nullish(), text: z.string().max(200_000).nullish() }).parse(req.body ?? {});
+  await ownStyle(cid, styleId);
+  res.json({ data: { rows: await checkTechRows(cid, styleId, await parseTechPack(b)) } });
+}));
+
+/**
+ * POST /colour-maps/style/:styleId/techpack/import { rows, techpack_ref, dry_run } — all lines or none.
+ * New buyer colours go to the colour master and every colour onto the style. A line with a placement also becomes a
+ * DIRECT row with the tech-pack reference (no approval needed); a placement that already has a row is left alone.
+ */
+colourMapRouter.post('/colour-maps/style/:styleId/techpack/import', requirePermission('COLOUR_MAP.EDIT'), ah(async (req, res) => {
+  const cid = req.user!.companyId; const uid = req.user!.id; const styleId = z.coerce.number().int().positive().parse(req.params.styleId);
+  const b = z.object({ rows: z.array(techRow).min(1).max(300), techpack_ref: z.string().trim().max(120).nullish(), dry_run: z.boolean().optional() }).parse(req.body ?? {});
+  const st = await ownStyle(cid, styleId);
+  const checked = await checkTechRows(cid, styleId, b.rows);
+  if (b.dry_run) { res.json({ data: { rows: checked } }); return; }
+  const bad = checked.filter((r) => r.status === 'ERROR');
+  if (bad.length) throw BadRequest(`${bad.length} line(s) need correction: ${bad.slice(0, 5).map((r) => `${r.name || '(no name)'} — ${r.message}`).join('; ')}`, { rows: checked });
+  const may = (perm: string) => req.user!.isSuperAdmin || req.user!.permissions.has(perm);
+  if (checked.some((r) => r.status === 'NEW') && !may('COLOR.CREATE')) throw Forbidden('New buyer colours need the COLOR.CREATE permission');
+  if (checked.some((r) => r.status !== 'DUPLICATE' && !r.on_style) && !may('STYLE.UPDATE')) throw Forbidden('Adding colours to the style needs the STYLE.UPDATE permission');
+  const out = await transaction(async (tx) => {
+    await txQueryOne(tx, `SELECT id FROM mst_style WHERE id = ? FOR UPDATE`, [styleId]);
+    const created = new Map<string, number>(); const added = new Set<number>(); let rowsAdded = 0;
+    for (const r of checked) {
+      if (r.status === 'DUPLICATE') continue;
+      let id = r.color_id ?? created.get(key(r.name));
+      if (!id) {
+        const ins: any = await txExecute(tx, `INSERT INTO mst_color (company_id, color_code, color_name, pantone_ref) VALUES (?,?,?,?)`, [cid, r.code, r.name, r.pantone.slice(0, 40) || null]);
+        id = Number(ins.insertId); created.set(key(r.name), id);
+      }
+      if (!r.on_style && !added.has(id)) {
+        await txExecute(tx, `INSERT IGNORE INTO map_style_color (style_id, color_id) VALUES (?,?)`, [styleId, id]); added.add(id);
+      }
+      if (!r.adds_row) continue;
+      if ((await keyRows(tx, cid, styleId, r.placement, id)).some((x) => x.status !== 'INACTIVE')) continue;
+      await txExecute(tx, `INSERT IGNORE INTO mst_material_attr (company_id, attr_type, attr_value, sort_order) VALUES (?, 'PLACEMENT', ?, 50)`, [cid, r.placement]);
+      const col = await txQueryOne<any>(tx, `SELECT color_name, color_code FROM mst_color WHERE id = ?`, [id]);
+      const prev = await txQueryOne<any>(tx, `SELECT COALESCE(MAX(revision_no), 0) n FROM mst_style_colour_map WHERE style_id = ? AND placement = ? AND buyer_color_id = ?`, [styleId, r.placement, id]);
+      const ins: any = await txExecute(tx,
+        `INSERT INTO mst_style_colour_map (company_id, buyer_id, style_id, placement, buyer_color_id, buyer_colour_name, buyer_colour_code, techpack_ref, mapping_mode, internal_colour_id, revision_no, status, created_by)
+         VALUES (?,?,?,?,?,?,?,?, 'DIRECT', NULL, ?, 'DRAFT', ?)`,
+        [cid, st.buyer_id ?? null, styleId, r.placement, id, col.color_name, col.color_code, b.techpack_ref || null, Number(prev?.n) + 1, uid]);
+      await log(tx, cid, Number(ins.insertId), styleId, 'CREATE', null, { placement: r.placement, buyer_colour_name: col.color_name, buyer_colour_code: col.color_code, mapping_mode: 'DIRECT' }, 'Tech pack import', uid);
+      rowsAdded++;
+    }
+    // a style that already has SKUs gets the SKUs of its new colours; the existing SKUs are not touched
+    let skus = 0;
+    const has = await txQueryOne<any>(tx, `SELECT COUNT(*) n FROM mst_style_sku WHERE style_id = ?`, [styleId]);
+    if (Number(has?.n) > 0) {
+      for (const id of added) {
+        const col = await txQueryOne<any>(tx, `SELECT color_code FROM mst_color WHERE id = ?`, [id]);
+        for (const sz of await styleSizes(tx, styleId)) {
+          if (await txQueryOne(tx, `SELECT id FROM mst_style_sku WHERE style_id = ? AND color_id = ? AND size_id = ?`, [styleId, id, sz.size_id])) {
+            await txExecute(tx, `UPDATE mst_style_sku SET is_active = 1 WHERE style_id = ? AND color_id = ? AND size_id = ?`, [styleId, id, sz.size_id]); continue;
+          }
+          let code = `${st.style_code}-${col.color_code}-${sz.size_code}`.toUpperCase().slice(0, 60);
+          if (await txQueryOne(tx, `SELECT id FROM mst_style_sku WHERE sku_code = ?`, [code])) code = `${code.slice(0, 38)}-${id}-${sz.size_id}`.slice(0, 60);
+          await txExecute(tx, `INSERT INTO mst_style_sku (style_id, color_id, size_id, sku_code) VALUES (?,?,?,?)`, [styleId, id, sz.size_id, code]); skus++;
+        }
+      }
+    }
+    return { colours_created: created.size, colours_added: added.size, direct_rows: rowsAdded, skus_added: skus };
+  });
+  await audit(req, 'mst_style', styleId, 'UPDATE', undefined, { techpack_import: b.techpack_ref ?? null, ...out });
+  res.status(201).json({ data: out });
 }));
 
 /* ------------------------------------------------------------------ one mapping row */

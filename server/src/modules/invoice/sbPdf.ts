@@ -12,7 +12,7 @@ const require = createRequire(import.meta.url);
 // eslint-disable-next-line @typescript-eslint/no-var-requires
 const pdfjs = require('pdfjs-dist/legacy/build/pdf.js');
 
-interface Item { p: number; x: number; y: number; w: number; s: string }
+export interface Item { p: number; x: number; y: number; w: number; s: string }
 
 const MONTHS: Record<string, string> = { JAN: '01', FEB: '02', MAR: '03', APR: '04', MAY: '05', JUN: '06', JUL: '07', AUG: '08', SEP: '09', OCT: '10', NOV: '11', DEC: '12' };
 /** 13-OCT-26 / 13-OCT-2026 / 12/10/2026 → 2026-10-13 */
@@ -30,7 +30,7 @@ const num = (s: string | null | undefined) => {
   return m ? Number(m[0].replace(/,/g, '')) : null;
 };
 
-async function readItems(buf: Buffer, maxPages = 2) {
+export async function readItems(buf: Buffer, maxPages = 2) {
   const doc = await pdfjs.getDocument({ data: new Uint8Array(buf), disableFontFace: true, isEvalSupported: false, useSystemFonts: false, verbosity: 0 }).promise;
   const items: Item[] = [];
   for (let p = 1; p <= Math.min(maxPages, doc.numPages); p++) {

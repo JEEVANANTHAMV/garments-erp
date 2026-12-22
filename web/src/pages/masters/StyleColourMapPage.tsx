@@ -8,6 +8,8 @@ import { useToast } from '../../hooks/useToast';
 import { PageHeader, Tabs, Badge, Modal, Button, EmptyState } from '../../components/ui';
 import { MasterValueSelect } from '../../components/MasterValueSelect';
 import { fmtDate } from '../../lib/format';
+import { ColourReports } from './ColourReports';
+import { TechPackImport } from './TechPackImport';
 import type { MappingMode, StyleColourMapData } from '../production/cadColourMap';
 
 /**
@@ -23,6 +25,8 @@ const MODES: { key: MappingMode; label: string; hint: string }[] = [
   { key: 'DIRECT', label: 'DIRECT — plan by the buyer colour', hint: 'Not needed for DIRECT. This is already the default without a row.' },
 ];
 const MODE_TONE: Record<string, any> = { DIRECT: 'gray', INTERNAL: 'indigo', CONDITIONAL: 'amber' };
+/** a DIRECT row changes nothing, so it needs no approval — unless it replaces an approved special mapping */
+const needsApproval = (r: any) => r.mapping_mode !== 'DIRECT' || !!r.supersedes_id;
 const STATUS_TONE: Record<string, any> = { DRAFT: 'gray', SUBMITTED: 'amber', APPROVED: 'green', INACTIVE: 'red' };
 
 type ReasonAction = { kind: 'reject' | 'revise' | 'inactivate'; row: any } | null;
@@ -53,6 +57,7 @@ export default function StyleColourMapPage() {
   // ---- add draft rows: one placement × the ticked buyer colours → one internal colour
   const [placement, setPlacement] = useState('');
   const [pickColours, setPickColours] = useState<number[]>([]);
+  const [importing, setImporting] = useState(false);
   const [mode, setMode] = useState<MappingMode>('INTERNAL');
   const [internalId, setInternalId] = useState('');
   const [techpack, setTechpack] = useState('');
@@ -145,7 +150,7 @@ export default function StyleColourMapPage() {
         subtitle="Optional — only for special colours. Every other colour is planned by the buyer colour and needs nothing here. The cut sheet always prints buyer name, buyer code and internal reference."
         actions={can('COLOR.CREATE') ? <Button variant="outline" onClick={() => setIcOpen(true)} id="scm-new-internal">+ Internal colour</Button> : undefined} />
 
-      <Tabs active={tab} onChange={setTab} tabs={[{ key: 'STYLE', label: 'Style mapping' }, { key: 'ALL', label: 'All mappings' }, { key: 'UNMAPPED', label: 'Pending & summary' }]} />
+      <Tabs active={tab} onChange={setTab} tabs={[{ key: 'STYLE', label: 'Style mapping' }, { key: 'ALL', label: 'All mappings' }, { key: 'UNMAPPED', label: 'Pending & summary' }, { key: 'REPORTS', label: 'Reports' }]} />
 
       {tab === 'STYLE' && (
         <div className="space-y-4">
@@ -163,6 +168,7 @@ export default function StyleColourMapPage() {
                 {data.data.in_use ? <Badge tone="green">Has special colours</Badge> : <Badge tone="gray">All colours DIRECT — nothing to map</Badge>}
               </div>
             )}
+            {data.data && canEdit && <Button variant="outline" id="scm-import" onClick={() => setImporting(true)}>Import tech pack colours</Button>}
           </div>
 
           {styleId > 0 && canEdit && data.data && (
@@ -245,14 +251,14 @@ export default function StyleColourMapPage() {
                           {r.change_reason && <div className="text-micro text-ink-secondary">Reason: {r.change_reason}</div>}
                         </td>
                         <td className={`${td} tabular-nums`}>{r.revision_no}</td>
-                        <td className={td}><Badge tone={STATUS_TONE[r.status] ?? 'gray'}>{r.status}</Badge></td>
+                        <td className={td}>{r.status === 'DRAFT' && !needsApproval(r) ? <span className="text-ink-secondary">No approval needed</span> : <Badge tone={STATUS_TONE[r.status] ?? 'gray'}>{r.status}</Badge>}</td>
                         <td className={`${td} text-micro text-ink-secondary`}>
                           {r.approved_by_name ? <>Appr. {r.approved_by_name}<br />{fmtDate(r.approved_at)}</> : r.submitted_by_name ? <>Sub. {r.submitted_by_name}</> : r.created_by_name}
                         </td>
                         <td className={`${td} whitespace-nowrap`}>
                           <div className="flex flex-wrap gap-1">
-                            {r.status === 'DRAFT' && canEdit && <Button size="sm" variant="outline" data-scm-act="submit" onClick={() => void run(() => http.post(`/colour-maps/${r.id}/submit`), 'Submitted for approval')}>Submit</Button>}
-                            {['DRAFT', 'SUBMITTED'].includes(r.status) && canApprove && <Button size="sm" data-scm-act="approve" onClick={() => void run(() => http.post(`/colour-maps/${r.id}/approve`, {}), 'Approved')}>Approve</Button>}
+                            {r.status === 'DRAFT' && canEdit && needsApproval(r) && <Button size="sm" variant="outline" data-scm-act="submit" onClick={() => void run(() => http.post(`/colour-maps/${r.id}/submit`), 'Submitted for approval')}>Submit</Button>}
+                            {['DRAFT', 'SUBMITTED'].includes(r.status) && canApprove && needsApproval(r) && <Button size="sm" data-scm-act="approve" onClick={() => void run(() => http.post(`/colour-maps/${r.id}/approve`, {}), 'Approved')}>Approve</Button>}
                             {r.status === 'SUBMITTED' && canApprove && <Button size="sm" variant="outline" data-scm-act="reject" onClick={() => setReasonAct({ kind: 'reject', row: r })}>Reject</Button>}
                             {r.status === 'APPROVED' && canEdit && <Button size="sm" variant="outline" data-scm-act="revise" onClick={() => { setReviseMode(r.mapping_mode); setReviseTo(String(r.internal_colour_id ?? '')); setReasonAct({ kind: 'revise', row: r }); }}>Revise</Button>}
                             {r.status !== 'INACTIVE' && (r.status === 'APPROVED' ? canApprove : canEdit) && <Button size="sm" variant="ghost" data-scm-act="inactivate" onClick={() => setReasonAct({ kind: 'inactivate', row: r })}>Inactivate</Button>}
@@ -303,6 +309,12 @@ export default function StyleColourMapPage() {
           </table>
           {!all.isLoading && !(all.data ?? []).length && <div className="p-4 text-small text-ink-muted">No mappings</div>}
         </div>
+      )}
+
+      {tab === 'REPORTS' && <ColourReports />}
+      {importing && data.data && (
+        <TechPackImport styleId={styleId} styleLabel={`${data.data.style.style_code} — ${data.data.style.style_name}`} onClose={() => setImporting(false)}
+          onDone={() => { setImporting(false); void refresh(); void qc.invalidateQueries({ queryKey: ['lookup'] }); }} />
       )}
 
       {tab === 'UNMAPPED' && (
