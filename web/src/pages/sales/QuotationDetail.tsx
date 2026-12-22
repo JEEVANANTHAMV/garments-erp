@@ -542,6 +542,12 @@ export default function QuotationDetailPage() {
    * only yarn still has fabric once it is knitted; a dyeing quotation must come from the job's available fabric rolls).
    */
   const isProcessQuote = head.quotation_category === 'PROCESS' && (head.quotation_type === 'FABRIC' || head.quotation_type === 'YARN');
+  const isDye = isProcessQuote && head.quotation_type === 'FABRIC' && /dye/i.test(head.process_name || '');
+  /** the colour the cloth on a fabric line was knitted for — "… Cora / Raw (for PAGEANT BLUE) …" */
+  const forColour = (l: QLine) => /\(for (.+?)\)(?= ·|$)/.exec(l.description || '')?.[1] ?? '';
+  const colourId = (name: unknown) => { const v = String(name ?? '').trim().toUpperCase(); return v ? (colors.data ?? []).find((c: any) => String(c.label).trim().toUpperCase() === v)?.id : undefined; };
+  /** dyeing line whose colour is not the one the cloth was knitted for (two colours swapped, client 22-Dec-2026) */
+  const wrongDye = (l: QLine) => isDye && !!l.color_id && !!colourId(forColour(l)) && Number(l.color_id) !== Number(colourId(forColour(l)));
   const jobAvail = useJobAvailability(
     isProcessQuote ? lines.map(l => l.so_id) : [],
     isProcessQuote ? (head.quotation_type === 'YARN' ? 'YARN' : 'FABRIC') : null,
@@ -577,6 +583,7 @@ export default function QuotationDetailPage() {
       qty: isFabric ? sumRolls(qRolls) : (Number(grp.available_kg) || ''),
       uom_id: kg,
       description: desc,
+      ...(isDye && colourId(grp.for_colour) ? { color_id: colourId(grp.for_colour) as number } : {}),
       rolls: isFabric ? qRolls : l.rolls,
       bom_line_id: '',
     });
@@ -669,7 +676,7 @@ export default function QuotationDetailPage() {
         const r0 = rs[0];
         const rolls: QRoll[] = rs.map((r) => ({ fabric_roll_id: Number(r.id), roll_no: r.roll_no, qty_kg: Number(actual.pick[String(r.id)]), max_kg: r.available_kg, trace: rollTrace(r) }));
         return { ...newLine(i), job_no: actual.job.job_no, so_id: actual.job.id, style_id: st as any, material_type: 'FABRIC', fabric_id: r0.fabric_id, dia: r0.dia ?? '', gsm: r0.gsm != null ? String(r0.gsm) : '',
-          uom_id: kg as any, rolls, qty: sumRolls(rolls), _group: grp,
+          uom_id: kg as any, rolls, qty: sumRolls(rolls), _group: grp, ...(isDye && colourId(r0.for_colour) ? { color_id: colourId(r0.for_colour) as number } : {}),
           description: `${r0.fabric_name ?? 'Fabric'} · ${fabricColourState(r0)} · ${rs.length} roll(s)${r0.program_no ? ` (${r0.program_no})` : ''}` };
       });
       // Added below the lines already entered (other jobs / hand-added lines stay); blank lines are dropped
@@ -1752,6 +1759,7 @@ export default function QuotationDetailPage() {
                                   <option key={c.id} value={c.id}>{c.label}</option>
                                 ))}
                               </select>
+                              {wrongDye(l) && <div className="mt-0.5 text-micro font-semibold text-red-700" data-wrong-dye>knitted for {forColour(l)}</div>}
                             </td>
                             <td className="px-1.5 py-1">
                               <input

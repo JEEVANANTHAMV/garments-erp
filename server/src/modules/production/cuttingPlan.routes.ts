@@ -8,6 +8,7 @@ import { audit } from '../../core/audit.js';
 import { nextDocNumber } from '../../core/numbering.js';
 import { s } from '../resources/schemas.js';
 import { txResolvePartName } from '../../core/partName.js';
+import { planFabricIssue } from './layEngine.routes.js';
 import { lockBundle, assertActive, addMovement } from './bundleLedger.js';
 import {
   PLAN_STATUSES, DERIVED_STATUSES, MANUAL_TRANSITIONS, checkOverCut, hasPerm, lockPlan,
@@ -157,6 +158,15 @@ cuttingPlanRouter.get('/cutting-plans/:id/consumption', requirePermission('PRODU
   res.json({ data: await computeConsumption(null, req.user!.companyId, Number(req.params.id)) });
 }));
 
+/** The cut plan's fabric must be the one the CAD cuts this colour from (client 22-Dec-2026, CP-IO-2026-007). */
+async function assertPlanFabric(cid: number, b: { io_no?: string | null; so_id?: number | null; style_id: number; cad_req_id?: number | null; part_name?: string | null; fabric_id?: number | null; color_id?: number | null }) {
+  if (!b.fabric_id || !b.color_id) return;
+  const n = await queryOne<any>(`SELECT (SELECT fabric_name FROM mst_fabric WHERE id = ?) fabric_name, (SELECT color_name FROM mst_color WHERE id = ?) color_name, (SELECT so_no FROM trx_sales_order WHERE id = ?) so_no`,
+    [b.fabric_id, b.color_id, b.so_id ?? 0]);
+  const issue = await planFabricIssue(cid, { ...b, ...n });
+  if (issue) throw BadRequest(issue);
+}
+
 /** POST /cutting-plans — Create new cutting plan */
 cuttingPlanRouter.post('/cutting-plans', requirePermission('PRODUCTION.CREATE'), ah(async (req, res) => {
   const cid = req.user!.companyId;
@@ -170,6 +180,7 @@ cuttingPlanRouter.post('/cutting-plans', requirePermission('PRODUCTION.CREATE'),
     const onJob = await queryOne(`SELECT 1 x FROM trx_sales_order_line WHERE so_id = ? AND style_id = ? LIMIT 1`, [body.so_id, body.style_id]);
     if (!onJob) throw BadRequest('That style is not on the selected job');
   }
+  await assertPlanFabric(cid, body);
 
   const result = await transaction(async (tx) => {
     const planNo = body.plan_no || await nextUniqueDocNo(tx, cid, 'CUT_PLAN', 'trx_cutting_plan', 'plan_no');
@@ -217,6 +228,9 @@ cuttingPlanRouter.put('/cutting-plans/:id', requirePermission('PRODUCTION.UPDATE
   const cid = req.user!.companyId;
   const id = Number(req.params.id);
   const body = cuttingPlanSchema.parse(req.body);
+  // a wrong plan can still be cancelled; once cut, the fabric can no longer change
+  const cutSoFar = await queryOne<any>(`SELECT actual_cut_qty FROM trx_cutting_plan WHERE id = ? AND company_id = ?`, [id, cid]);
+  if (body.status !== 'CANCELLED' && !(num(cutSoFar?.actual_cut_qty) > 0)) await assertPlanFabric(cid, body);
 
   const { existing, override } = await transaction(async (tx) => {
     const existing = await lockPlan(tx, cid, id);

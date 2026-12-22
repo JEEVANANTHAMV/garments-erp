@@ -234,11 +234,23 @@ export function CuttingPlanDetailPage() {
     if (header.so_id && styleId) await loadProgram(Number(header.so_id), styleId);
   };
 
-  /** The fabric of the markers the colour is cut from: keeps the user's selected program fabric if valid, else first marker fabric. */
-  const mainFabric = (prog: any, preferredId?: number | null) =>
-    (preferredId ? (prog?.fabrics || []).find((f: any) => Number(f.fabric_id) === Number(preferredId)) : null)
-    ?? (prog?.fabrics || []).find((f: any) => f.fabric_id)
-    ?? null;
+  /** The CAD cuts this colour from this fabric: one of the fabric's markers has plies for the colour. */
+  const cutsColour = (f: any, c: any) => (f.markers || []).some((ref: string) => Number((c?.marker_plies || []).find((x: any) => x.marker_ref === ref)?.plies) > 0);
+  /** The fabrics to choose from for a colour — only those the CAD cuts it from (all of them when the CAD does not say). */
+  const fabricsOf = (prog: any, c: any): any[] => {
+    const all: any[] = (prog?.fabrics || []).filter((f: any) => f.fabric_id);
+    const mine = c ? all.filter((f) => cutsColour(f, c)) : [];
+    return mine.length ? mine : all;
+  };
+  /**
+   * The fabric of the markers the colour is cut from: the selected one if the colour is cut from it, else the colour's
+   * first fabric. It was the CAD's first fabric for every colour — PAGEANT BLUE (single jersey) was planned on waffle
+   * and no roll fitted its lays (client 22-Dec-2026, CP-IO-2026-007).
+   */
+  const mainFabric = (prog: any, preferredId: number | null | undefined, c: any) => {
+    const fabs = fabricsOf(prog, c);
+    return (preferredId ? fabs.find((f) => Number(f.fabric_id) === Number(preferredId)) : null) ?? fabs[0] ?? null;
+  };
 
   const fabricStats = (prog: any, fab: any, c: any) => {
     const fabMarkers: any[] = (prog?.markers || []).filter((m: any) => !fab || (fab.markers || []).includes(m.marker_ref));
@@ -262,7 +274,7 @@ export function CuttingPlanDetailPage() {
     const activeSp = (program.special_parts || []).find((sp: any) =>
       header.part_name === sp.part_name && (!sp.fabric_id || Number(header.fabric_id) === Number(sp.fabric_id)) && !header.marker_ref
     );
-    const fab = activeSp ? null : mainFabric(program, header.fabric_id);
+    const fab = activeSp ? null : mainFabric(program, header.fabric_id, c);
     const { fabMarkers, kg: markerKg, mtr } = activeSp ? { fabMarkers: [], kg: 0, mtr: 0 } : fabricStats(program, fab, c);
     const spColKg = activeSp && c?.color_name && activeSp.color_kg
       ? Number(activeSp.color_kg[c.color_name] ?? Object.entries(activeSp.color_kg).find(([k]) => k.toUpperCase() === String(c.color_name).toUpperCase())?.[1] ?? 0)
@@ -351,8 +363,8 @@ export function CuttingPlanDetailPage() {
     planned: sizes.reduce((s, l) => s + n(l.planned_qty), 0),
     cut: sizes.reduce((s, l) => s + n(l.actual_qty), 0),
   };
-  const fab = mainFabric(program);
   const selectedColour = (program?.colours || []).find((c: any) => c.color_name === colourName);
+  const fab = mainFabric(program, null, selectedColour);
 
   return (
     <div className="space-y-5">
@@ -397,11 +409,13 @@ export function CuttingPlanDetailPage() {
                   <span className="text-ink-secondary font-medium">Fabric:</span>
                   {(program.fabrics || []).map((pf: any) => {
                     const activeFab = Number(header.fabric_id || fab?.fabric_id) === Number(pf.fabric_id) && header.part_name !== 'FOLDING';
+                    const notForColour = !!selectedColour && !!pf.fabric_id && !fabricsOf(program, selectedColour).includes(pf);
                     return (
                       <button
                         key={pf.fabric_type}
                         type="button"
-                        disabled={jobLocked || readOnly}
+                        disabled={jobLocked || readOnly || (notForColour && !activeFab)}
+                        title={notForColour ? `The CAD does not cut ${selectedColour.color_name} from this fabric` : undefined}
                         onClick={() => {
                           if (!pf.fabric_id) return;
                           const { fabMarkers, kg, mtr } = fabricStats(program, pf, selectedColour);
@@ -415,12 +429,14 @@ export function CuttingPlanDetailPage() {
                           }));
                         }}
                         className={`rounded px-2.5 py-1 font-medium transition border ${
-                          activeFab
+                          notForColour
+                            ? (activeFab ? 'bg-red-600 text-white border-red-600' : 'bg-surface-muted text-ink-muted border-surface-border')
+                            : activeFab
                             ? 'bg-emerald-600 text-white border-emerald-600 shadow-xs'
                             : 'bg-white text-ink border-surface-border hover:border-emerald-400'
                         }`}
                       >
-                        {pf.fabric_name || pf.fabric_type}{pf.gsm ? ` · ${pf.gsm} GSM` : ''} ({(pf.markers || []).join(', ')})
+                        {pf.fabric_name || pf.fabric_type}{pf.gsm ? ` · ${pf.gsm} GSM` : ''} ({(pf.markers || []).join(', ')}){notForColour ? ' — not for this colour' : ''}
                       </button>
                     );
                   })}

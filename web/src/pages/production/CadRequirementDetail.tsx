@@ -17,6 +17,7 @@ import {
   type PartFactorUnit,
 } from '../../lib/partWeight';
 import { MasterValueSelect } from '../../components/MasterValueSelect';
+import { MasterValueMultiSelect, MasterNumberSelect, DiaSpecSelect, splitParts, joinParts } from '../../components/MasterPickers';
 import { useStyleColourMap, resolveColour, normPlacement, isBlocking, COLOUR_STATE_TEXT, type BuyerColourRef } from './cadColourMap';
 import { createPortal } from 'react-dom';
 import { MarkerFilesPanel, MarkerThumb, type MarkerFile } from './MarkerFilesPanel';
@@ -1032,7 +1033,7 @@ export default function CadRequirementDetailPage() {
       fabric_type: markers[0]?.fabric_type || 'Single Jersey',
       gsm: markers[0]?.gsm || 160,
       direction: 'ONEWAY',
-      parts_in_lay: 'PARTS',
+      parts_in_lay: '',
       lay_allowance_cm: 10,
       width_allowance_in: 2,
       lay_length_cm: 210,
@@ -1528,7 +1529,7 @@ export default function CadRequirementDetailPage() {
             fabric_type: fType,
             gsm: gsmVal,
             direction: dir,
-            parts_in_lay: parts,
+            parts_in_lay: joinParts(splitParts(parts)),
             lay_allowance_cm: 10,
             width_allowance_in: dia === 'TUBE' ? 1 : 2,
             rejection_pct: rejPct,
@@ -1602,14 +1603,14 @@ export default function CadRequirementDetailPage() {
   };
 
   // Save CAD Requirement
-  const handleSave = async () => {
+  const handleSave = async (): Promise<boolean> => {
     if (!header.internal_ir_no.trim()) {
       toast('Please select the IO No', 'error');
-      return;
+      return false;
     }
     if (!header.style_id) {
       toast('Please select a Style No', 'error');
-      return;
+      return false;
     }
 
     setSaving(true);
@@ -1636,15 +1637,29 @@ export default function CadRequirementDetailPage() {
         await http.put(`/cad-requirements/${id}`, { ...payload, id: Number(id) });
         toast('CAD Requirement saved successfully', 'success');
       }
+      return true;
     } catch (err: any) {
       const msg = err instanceof ApiError ? err.message : 'Failed to save CAD requirement';
       toast(msg, 'error');
+      return false;
     } finally {
       setSaving(false);
     }
   };
 
   // Approve CAD Requirement
+  // fabric program rows older than the colour mapping: one button calculates, saves and approves (client 22-Dec-2026 —
+  // the message asked for "Calculate", which no button was called)
+  const [staleRows, setStaleRows] = useState<string[]>([]);
+  const [finishing, setFinishing] = useState(false);
+  const calculateSaveApprove = () => { setFinishing(true); runCalculation(); };
+  useEffect(() => {
+    if (!finishing) return;
+    // runs after the calculated markers / fabric program are on the screen, so the save sends them
+    setFinishing(false);
+    void (async () => { if (await handleSave()) await handleApprove(); })();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [finishing]);
   const handleApprove = async () => {
     try {
       type BomSync = { bom_no: string; lines: number; problems: string[] };
@@ -1663,12 +1678,15 @@ export default function CadRequirementDetailPage() {
         bomSync = res.data?.bom_sync ?? null;
       }
       setHeader((p) => ({ ...p, status: 'APPROVED' }));
+      setStaleRows([]);
       // say what happened to the style's BOM: synced per fabric, not synced (why), or no BOM yet
       if (bomSync?.problems?.length) toast(`Approved. BOM ${bomSync.bom_no} NOT synced: ${bomSync.problems.join('; ')}`, 'warning');
       else if (bomSync) toast(`Approved. BOM ${bomSync.bom_no} synced from the CAD (${bomSync.lines} fabric / yarn lines).`, 'success');
       else toast('Approved. No BOM for this style yet — create it and use "Sync CAD" to bring the fabric and yarn over.', 'success');
       setActiveTab('OUTPUT');
     } catch (e: any) {
+      const d = e instanceof ApiError ? (e.details as { needs_calculate?: boolean; colour_problems?: string[] } | undefined) : undefined;
+      setStaleRows(d?.needs_calculate ? d.colour_problems ?? [] : []);
       toast(e.message || 'Approval failed', 'error');
     }
   };
@@ -2004,16 +2022,18 @@ export default function CadRequirementDetailPage() {
           </button>
 
           <button
+            id="cad-calculate"
             onClick={runCalculation}
             disabled={calculating}
             className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg border border-indigo-300 bg-indigo-50 hover:bg-indigo-100 text-indigo-700 shadow-sm transition disabled:opacity-50"
           >
             <Sparkles size={14} className={calculating ? 'animate-spin' : ''} />
-            <span>{calculating ? 'Calculating...' : 'Run Auto-Consumption'}</span>
+            <span>{calculating ? 'Calculating...' : 'Calculate (Auto-Consumption)'}</span>
           </button>
 
           {header.status !== 'APPROVED' && (
             <button
+              id="cad-approve"
               onClick={handleApprove}
               className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white shadow-sm transition"
             >
@@ -2231,6 +2251,17 @@ export default function CadRequirementDetailPage() {
           </div>
           <button type="button" className="px-2.5 py-1 rounded border border-amber-400 bg-white font-semibold hover:bg-amber-100"
             onClick={() => nav(`/masters/style-colour-maps?style=${header.style_id}`)}>Open colour mapping</button>
+        </div>
+      )}
+
+      {staleRows.length > 0 && !['APPROVED', 'SUPERSEDED'].includes(header.status) && (
+        <div className="rounded-lg border border-red-300 bg-red-50 px-3 py-2 text-xs text-red-950 flex flex-wrap items-center justify-between gap-2" id="cad-stale-banner">
+          <div>
+            <div className="font-bold">The colour mapping was changed after the last calculation — the fabric program must be calculated again</div>
+            <div className="mt-0.5">{staleRows.slice(0, 5).join('; ')}{staleRows.length > 5 ? ' …' : ''}</div>
+          </div>
+          <button type="button" id="cad-calc-approve" disabled={calculating || saving || finishing} onClick={calculateSaveApprove}
+            className="px-3 py-1.5 rounded bg-emerald-600 text-white font-semibold hover:bg-emerald-700 disabled:opacity-50">Calculate, Save &amp; Approve</button>
         </div>
       )}
 
@@ -2588,14 +2619,14 @@ export default function CadRequirementDetailPage() {
 
               <div className="col-span-2 sm:col-span-4 md:col-span-1">
                 <label className="block text-caption font-semibold text-ink">Parts Included</label>
-                <input
-                  type="text"
-                  value={activeMarker.parts_in_lay}
-                  onChange={(e) => updateActiveMarker({ parts_in_lay: e.target.value })}
-                  placeholder="BCK, FRT, SLV, N/RIB"
-                  className="w-full font-medium border border-surface-input bg-white rounded px-2 py-1 mt-0.5"
-                />
-                <span className="text-micro text-ink-secondary">Garment components</span>
+                <MasterValueMultiSelect type="PLACEMENT" id="cad-marker-parts" value={activeMarker.parts_in_lay}
+                  onChange={(text, parts) => {
+                    // a marker of one part has that part as its placement, unless the user chose another one
+                    const before = splitParts(activeMarker.parts_in_lay);
+                    const auto = !activeMarker.placement || (before.length === 1 && normPlacement(activeMarker.placement) === before[0]);
+                    updateActiveMarker({ parts_in_lay: text, ...(auto && parts.length === 1 ? { placement: parts[0] } : auto && before.length === 1 ? { placement: '' } : {}) });
+                  }} />
+                <span className="text-micro text-ink-secondary">Tick the parts from the master</span>
               </div>
 
               {/* placement keys the buyer → internal colour mapping: FRONT · PAGEANT BLUE → WHITE AOP (client 19-Dec-2026) */}
@@ -3877,6 +3908,7 @@ export default function CadRequirementDetailPage() {
                   <tr className="bg-surface-muted text-ink font-bold border-b border-surface-border">
                     <th className="py-2.5 px-2">Part Name</th>
                     <th className="py-2.5 px-2">Fabric / Material</th>
+                    <th className="py-2.5 px-2">GSM</th>
                     <th className="py-2.5 px-2">Dia / Form</th>
                     <th className="py-2.5 px-2">Colour</th>
                     <th className="py-2.5 px-2 text-right">Cons / Pc</th>
@@ -3901,7 +3933,7 @@ export default function CadRequirementDetailPage() {
                     return (
                     <tr key={idx} className="hover:bg-surface-muted/70 align-top" data-part-row={idx}>
                       <td className="py-2 px-2">
-                        <MasterValueSelect type="CAD_PART" compact id={`sp-part-${idx}`} className="w-40"
+                        <MasterValueSelect type="CAD_PART" also={{ type: 'PLACEMENT', label: 'Garment parts', own: 'Foldings, tapes & cords' }} compact id={`sp-part-${idx}`} className="w-40"
                           value={sp.part_name} onChange={(v) => updatePart(idx, { part_name: v })} />
                       </td>
                       <td className="py-2 px-2">
@@ -3927,13 +3959,12 @@ export default function CadRequirementDetailPage() {
                         </select>
                       </td>
                       <td className="py-2 px-2">
-                        <input
-                          type="text"
-                          value={sp.dia_spec || ''}
-                          onChange={(e) => updatePart(idx, { dia_spec: e.target.value })}
-                          placeholder="DIA-ANY (TUBE)"
-                          className="w-24 text-xs tabular-nums border border-surface-input rounded px-1.5 py-1 bg-white"
-                        />
+                        {/* filled from the fabric master when the fabric is picked; GSM / dia masters (client 22-Dec-2026) */}
+                        <MasterNumberSelect master="gsm" id={`sp-gsm-${idx}`} className="w-20" value={Number(sp.gsm) > 0 ? String(Number(sp.gsm)) : ''}
+                          onChange={(v) => updatePart(idx, { gsm: Number(v) || undefined })} />
+                      </td>
+                      <td className="py-2 px-2">
+                        <DiaSpecSelect id={`sp-dia-${idx}`} value={sp.dia_spec} onChange={(v) => updatePart(idx, { dia_spec: v })} />
                       </td>
                       <td className="py-2 px-2">
                         {orderColours.length ? (
@@ -4089,7 +4120,7 @@ export default function CadRequirementDetailPage() {
                 </tbody>
                 <tfoot>
                   <tr className="bg-amber-50/60 font-bold text-amber-950 border-t border-amber-200" id="sp-totals">
-                    <td colSpan={8} className="py-2.5 px-2">TOTALS</td>
+                    <td colSpan={9} className="py-2.5 px-2">TOTALS</td>
                     <td className="py-2.5 px-2 text-right tabular-nums whitespace-nowrap" data-col="actual-kg">
                       {fmtDecimal(summaryKpis.cutFoldingKg + summaryKpis.cutTapesKg, 2)} KG
                     </td>
@@ -4428,7 +4459,7 @@ export default function CadRequirementDetailPage() {
                     return (
                       <tr key={`sp_${idx}`}>
                         <td className="py-2 px-3 font-semibold text-ink">{sp.part_name}</td>
-                        <td className="py-2 px-3">{sp.fabric_type} {sp.dia_spec ? `· ${sp.dia_spec}` : ''}</td>
+                        <td className="py-2 px-3">{[sp.fabric_type, Number(sp.gsm) > 0 ? `${sp.gsm} GSM` : '', sp.dia_spec].filter(Boolean).join(' · ')}</td>
                         <td className="py-2 px-2">{sp.color}</td>
                         <td className="py-2 px-2 text-right tabular-nums">
                           {partQtyText(qtyX, sp.uom)}

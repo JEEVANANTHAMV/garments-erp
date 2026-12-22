@@ -72,7 +72,7 @@ async function kgUomId(tx: Tx): Promise<number> {
 
 /* ------------------------------------------------------------------ CAD of a job */
 
-async function findCad(cid: number, ioNos: (string | null | undefined)[], styleId: number | null, cadReqId?: number | null) {
+export async function findCad(cid: number, ioNos: (string | null | undefined)[], styleId: number | null, cadReqId?: number | null) {
   if (cadReqId) return queryOne<any>(`SELECT * FROM trx_cad_requirement WHERE id = ? AND company_id = ?`, [cadReqId, cid]);
   const ios = ioNos.filter(Boolean) as string[];
   if (!ios.length || !styleId) return null;
@@ -88,7 +88,7 @@ interface CadMarkerRow {
   colorways: { color_name: string; quantities: number[]; cut_quantities: number[] }[];
 }
 
-async function cadMarkers(cadId: number): Promise<CadMarkerRow[]> {
+export async function cadMarkers(cadId: number): Promise<CadMarkerRow[]> {
   const rows = await query<any>(`SELECT * FROM trx_cad_marker WHERE cad_req_id = ? ORDER BY sort_order, id`, [cadId]);
   return rows.map((m) => {
     const j = parseJson<any>(m.data_json, {});
@@ -123,7 +123,7 @@ function cadPliesForColour(m: CadMarkerRow, colour: string | null | undefined) {
   return need;
 }
 
-async function fabricByName(cid: number, text: string | null, soId: number | null, styleId: number | null) {
+export async function fabricByName(cid: number, text: string | null, soId: number | null, styleId: number | null) {
   const t = norm(text);
   if (!t) return null;
   const bom = await query<any>(
@@ -418,6 +418,51 @@ function assertMarkerUsable(mv: any, plan: any, requireApproved: boolean) {
   if (mv.color_id && plan.color_id && Number(mv.color_id) !== Number(plan.color_id)) throw BadRequest(`Marker ${mv.marker_no} v${mv.version} is for another colour`);
 }
 
+/* ------------------------------------------------------------------ fabric × colour check against the CAD (client 22-Dec-2026) */
+
+/** The fabric of a CAD marker is the given fabric (same master record, or the same name written shorter / longer). */
+async function markerFabricMatcher(cid: number, markers: { fabric_type: string | null }[], soId: number | null, styleId: number | null) {
+  const ids = new Map<string, number | null>();
+  for (const m of markers) { const k = norm(m.fabric_type); if (!ids.has(k)) ids.set(k, (await fabricByName(cid, m.fabric_type, soId, styleId))?.id ?? null); }
+  return (m: { fabric_type: string | null }, fabricId: number | null, fabricName: string | null) => {
+    const k = norm(m.fabric_type); const f = norm(fabricName);
+    if (!k) return false;
+    return (!!fabricId && ids.get(k) === Number(fabricId)) || (!!f && (f === k || (![...ids.keys()].includes(f) && (f.includes(k) || k.includes(f)))));
+  };
+}
+
+/**
+ * A colour is cut from the fabric the CAD gives it (CP-IO-2026-007: PAGEANT BLUE is single jersey, OVERLAND is waffle).
+ * Returns why the cut plan's fabric is wrong for its colour, or null. Silent when the CAD cannot tell: no CAD, a fabric
+ * or colour the CAD does not know (substitute fabric), or a folding / collar cut from that fabric.
+ */
+export async function planFabricIssue(cid: number, plan: {
+  io_no?: string | null; so_no?: string | null; so_id?: number | null; style_id: number; cad_req_id?: number | null; part_name?: string | null;
+  fabric_id?: number | null; fabric_name?: string | null; color_name?: string | null;
+}): Promise<string | null> {
+  if (!plan.fabric_id || !plan.color_name || ['FOLDING', 'COLLAR'].includes(up(plan.part_name))) return null;
+  const cad = await findCad(cid, [plan.io_no, plan.so_no], Number(plan.style_id), plan.cad_req_id ? Number(plan.cad_req_id) : null);
+  if (!cad) return null;
+  const markers = await cadMarkers(Number(cad.id));
+  const isFabric = await markerFabricMatcher(cid, markers, plan.so_id ? Number(plan.so_id) : null, Number(plan.style_id));
+  const ofFabric = markers.filter((m) => isFabric(m, Number(plan.fabric_id), plan.fabric_name ?? null));
+  const ofColour = markers.filter((m) => m.colorways.some((c) => norm(c.color_name) === norm(plan.color_name) && c.cut_quantities.some((x) => x > 0)));
+  if (!ofFabric.length || !ofColour.length || ofFabric.some((m) => ofColour.includes(m))) return null;
+  const say = (ms: typeof markers) => [...new Set(ms.map((m) => m.fabric_type))].map((f) => `${f} (marker ${ms.filter((m) => m.fabric_type === f).map((m) => m.marker_ref).join(', ')})`).join(' / ');
+  return `Wrong fabric for this colour: in ${cad.req_no} ${plan.color_name} is cut from ${say(ofColour)}, not from ${say(ofFabric)}. Change the Fabric of the cut plan to ${[...new Set(ofColour.map((m) => m.fabric_type))].join(' / ')}`;
+}
+
+/** A CAD marker used on another fabric of the same CAD (marker 2A single jersey on a waffle cut plan), or null. */
+export async function markerFabricIssue(cid: number, cadReqId: number, markerRef: string, fabricId: number | null, fabricName: string | null): Promise<string | null> {
+  if (!fabricId) return null;
+  const markers = await cadMarkers(cadReqId);
+  const isFabric = await markerFabricMatcher(cid, markers, null, null);
+  const mine = markers.find((m) => m.marker_ref === markerRef);
+  if (!mine || !norm(mine.fabric_type) || isFabric(mine, fabricId, fabricName)) return null;
+  const other = markers.find((m) => isFabric(m, fabricId, fabricName));
+  return other ? `Marker ${markerRef} is for ${mine.fabric_type}, but the cut plan is on ${fabricName ?? other.fabric_type} (marker ${other.marker_ref})` : null;
+}
+
 /* ------------------------------------------------------------------ roll eligibility (doc §8) */
 
 export interface RollElig {
@@ -569,6 +614,7 @@ layEngineRouter.get('/cutting-plans/:id/lay-workbench', VIEW, ah(async (req, res
   res.json({
     data: {
       plan: { ...plan, buyer_po_no: plan.buyer_po_no || plan.so_buyer_po_no || null },
+      fabric_issue: await planFabricIssue(cid, plan),
       requirement, cad: mk.cad ? { id: Number(mk.cad.id), req_no: mk.cad.req_no, status: mk.cad.status, marker_efficiency: num(mk.cad.marker_efficiency),
         rejection_pct: num(mk.cad.rejection_pct), fabric_allowance_pct: num(mk.cad.fabric_allowance_pct) } : null,
       markers: mk.markers,
@@ -605,6 +651,8 @@ layEngineRouter.post('/cutting-plans/:id/generate-lay', PLAN, ah(async (req, res
     const plan = tx ? await lockPlan(tx, cid, planId) : await loadPlan(null, cid, planId);
     const full = tx ? await loadPlan(tx, cid, planId) : plan;
     assertPlanOpen(plan, 'plan lays');
+    const wrongFabric = await planFabricIssue(cid, full);
+    if (wrongFabric) throw BadRequest(wrongFabric);
     const table = body.table_id ? await q1<any>(tx, `SELECT * FROM mst_cutting_table WHERE id = ? AND company_id = ?`, [body.table_id, cid]) : null;
     if (body.table_id && !table) throw NotFound('Cutting table not found');
     const maxPly = body.max_ply ?? (table ? num(table.max_ply) : st.max_ply);
@@ -617,6 +665,8 @@ layEngineRouter.post('/cutting-plans/:id/generate-lay', PLAN, ah(async (req, res
     const warnings: string[] = [];
     for (const mv of ordered) {
       assertMarkerUsable(mv, full, st.require_approved_marker);
+      const other = mv.cad_req_id ? await markerFabricIssue(cid, Number(mv.cad_req_id), mv.marker_no, full.fabric_id ? Number(full.fabric_id) : null, full.fabric_name ?? null) : null;
+      if (other) throw BadRequest(other);
       if (table && num(table.length_m) > 0 && num(mv.length_m) > num(table.length_m)) {
         throw BadRequest(`Marker ${mv.marker_no} (${num(mv.length_m)} m) is longer than table ${table.table_code} (${num(table.length_m)} m)`);
       }
@@ -693,7 +743,19 @@ layEngineRouter.get('/cutting-plans/:id/eligible-rolls', VIEW, ah(async (req, re
   const mv = lay?.marker_version_id ? await queryOne<any>(`SELECT * FROM trx_marker_version WHERE id = ?`, [lay.marker_version_id]) : null;
   const rolls = await eligibleRolls(null, cid, plan, { layId, warehouseId: req.query.warehouse_id ? Number(req.query.warehouse_id) : null, mv });
   const list = req.query.all === '1' ? rolls : rolls.filter((r) => r.eligible);
-  res.json({ data: list, summary: fabricSummary(rolls), meta: { plan_no: plan.plan_no, fabric_name: plan.fabric_name, color_name: plan.color_name } });
+  // why the lay finds no fabric: wrong fabric on the cut plan, a marker of another fabric, or the job's cloth of this
+  // colour lying in stock under another fabric (client 22-Dec-2026: "fabric is there but it does not show")
+  const problems = [
+    await planFabricIssue(cid, plan),
+    mv?.cad_req_id ? await markerFabricIssue(cid, Number(mv.cad_req_id), mv.marker_no, plan.fabric_id ? Number(plan.fabric_id) : null, plan.fabric_name ?? null) : null,
+  ].filter(Boolean);
+  const elsewhere = plan.so_id && plan.fabric_id && plan.color_name ? (await query<any>(
+    `SELECT fr.roll_no, fb.fabric_name, fr.color_name, ROUND(COALESCE(fr.weight_kg,0) - fr.issued_kg, 3) AS balance_kg
+       FROM trx_fabric_roll fr LEFT JOIN mst_fabric fb ON fb.id = fr.fabric_id
+      WHERE fr.company_id = ? AND fr.so_id = ? AND fr.fabric_id <> ? AND fr.color_name IS NOT NULL AND fr.stock_status <> 'CLOSED'
+        AND COALESCE(fr.weight_kg,0) - fr.issued_kg > ${KG_EPS} ORDER BY fr.id LIMIT 200`, [cid, plan.so_id, plan.fabric_id]))
+    .filter((r) => norm(r.color_name) === norm(plan.color_name)).map((r) => ({ ...r, balance_kg: num(r.balance_kg) })) : [];
+  res.json({ data: list, summary: fabricSummary(rolls), meta: { plan_id: Number(plan.id), plan_no: plan.plan_no, fabric_name: plan.fabric_name, color_name: plan.color_name, io_no: plan.io_no ?? plan.so_no ?? null, problems, other_fabric: elsewhere } });
 }));
 
 async function layWithPlan(tx: Tx | null, cid: number, layId: number, lock = false) {

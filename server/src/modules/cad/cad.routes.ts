@@ -426,7 +426,7 @@ export function buildPurchaseRequirement(specialParts: any, flatKnitSpec: any, f
     const { factor, unit } = readPartFactor(sp);
     lines.push({
       source: 'SPECIAL_PART', item_name: sp.part_name || 'Specialized Part',
-      spec: [sp.fabric_type, sp.dia_spec].filter(Boolean).join(' · ') || null, color: sp.color || null,
+      spec: [sp.fabric_type, Number(sp.gsm) > 0 ? `${Number(sp.gsm)} GSM` : null, sp.dia_spec].filter(Boolean).join(' · ') || null, color: sp.color || null,
       req_qty: qty, req_uom: uom,
       qty_per_kg: isKg ? null : partQtyPerKg(sp),
       kg_factor: isKg || !(factor > 0) ? null : factor,
@@ -1305,8 +1305,8 @@ cadRouter.post('/cad-requirements/:id/approve', requirePermission('PRODUCTION.AP
   }
   const stale = fabricProgramMismatches(colours.lines, finalJson.fabric_program ?? savedJson.fabric_program ?? []);
   if (stale.length) {
-    throw BadRequest(`The fabric program does not match the colour mapping — press Calculate, Save and approve again (${stale.slice(0, 5).join('; ')})`,
-      { colour_problems: stale });
+    throw BadRequest(`The fabric program does not match the colour mapping — press "Calculate, Save & Approve" (${stale.slice(0, 5).join('; ')})`,
+      { colour_problems: stale, needs_calculate: true });
   }
   finalJson.colour_map_snapshot = {
     frozen_at: new Date().toISOString(), cad_version: cr.cad_version || 'V01', in_use: colours.inUse,

@@ -152,6 +152,13 @@ export function LayPlannerTab({ initialPlanId, onExecute, onChanged, reloadSigna
             <MetricTile label="Cut order" value={<StatusChip status={plan.status} />} sub={plan.plan_no} />
           </div>
 
+          {wb.fabric_issue && (
+            <div className="rounded-lg border border-red-300 bg-red-50 px-3 py-2 text-xs text-red-950" id="lp-fabric-issue">
+              <b>{wb.fabric_issue}</b> — cancel the lays made on the wrong fabric, correct {plan.plan_no}, then generate the lays again.{' '}
+              <a className="font-semibold text-brand-700 hover:underline" href={`/production/cutting-plans/${plan.id}`}>Open {plan.plan_no}</a>
+            </div>
+          )}
+
           {/* §12 CAD */}
           <Card title="CAD markers" subtitle={wb.cad ? `CAD ${wb.cad.req_no} (${wb.cad.status}) · efficiency ${wb.cad.marker_efficiency}% · rejection ${wb.cad.rejection_pct}% — only an APPROVED marker version plans lays` : 'No CAD linked to this job + style — import markers in the Marker Versions tab'}>
             <div className="overflow-x-auto">
@@ -389,12 +396,28 @@ function ReasonModal({ title, onClose, onOk }: { title: string; onClose: () => v
 
 /* ------------------------------------------------------------------ roll allocation (doc §8–§10) */
 
+/** What the store / cutting user does about a roll that cannot be taken for the lay. */
+function whatToDo(reason: string): string {
+  if (/^QC /.test(reason)) return 'Pass it in fabric QC first.';
+  if (/^General stock/.test(reason)) return 'Transfer the roll to this job (Job Stock Transfer).';
+  if (/^Job /.test(reason)) return 'It belongs to another job — transfer it to this job if it may be used.';
+  if (/^Colour /.test(reason)) return 'It is in stock as another colour. If the cloth is really this colour, the dye colour was entered wrong on the dyeing quotation / DC.';
+  if (/^GSM /.test(reason)) return 'GSM is outside the tolerance — use another roll or ask CAD for a marker of this GSM.';
+  if (/^Width /.test(reason)) return 'The roll is narrower than the marker. Check that the lay uses the marker of this fabric.';
+  if (/^Reserved/.test(reason)) return 'Release it from the other lay first.';
+  if (/process quotation/.test(reason)) return 'It is held for a process quotation (not yet sent for dyeing). It can be cut after it comes back.';
+  if (/^Balance /.test(reason)) return 'Too short to spread — use it as an end bit.';
+  if (/^At /.test(reason)) return 'Move it to this store, or change the store.';
+  return 'Nothing is left on this roll.';
+}
+
 function RollAllocationModal({ lay, onClose, onSaved }: { lay: any; onClose: () => void; onSaved: () => void }) {
   const toast = useToast();
   const [rolls, setRolls] = useState<any[]>([]);
   const [proposal, setProposal] = useState<any>(null);
   const [picked, setPicked] = useState<Record<number, string>>({});
-  const [showAll, setShowAll] = useState(false);
+  const [meta, setMeta] = useState<any>(null);
+  const [open, setOpen] = useState<boolean | null>(null);
   const [busy, setBusy] = useState(false);
   const load = async () => {
     const [r, p] = await Promise.all([
@@ -402,12 +425,17 @@ function RollAllocationModal({ lay, onClose, onSaved }: { lay: any; onClose: () 
       api.post(`/lay-plans/${lay.id}/auto-allocate-rolls`, {}),
     ]);
     setRolls(r.data.data || []);
+    setMeta(r.data.meta || null);
     setProposal(p.data.data);
     setPicked(Object.fromEntries((p.data.data.lines || []).map((l: any) => [l.fabric_roll_id, String(l.alloc_kg)])));
   };
   useEffect(() => { load().catch((e) => toast(errMsg(e), 'error')); /* eslint-disable-next-line react-hooks/exhaustive-deps */ }, [lay.id]);
   const eligible = rolls.filter((r) => r.eligible);
-  const ineligible = rolls.filter((r) => !r.eligible);
+  // the job's own rolls first: other jobs' rolls are only of interest when they can be transferred
+  const mine = (r: any) => r.roll_job && r.roll_job === lay.io_no ? 0 : r.roll_job && meta?.io_no && r.roll_job === meta.io_no ? 0 : 1;
+  const ineligible = rolls.filter((r) => !r.eligible).sort((a, b) => mine(a) - mine(b));
+  // open when nothing can be allocated — that is when the reason is needed (client 22-Dec-2026)
+  const showAll = open ?? (rolls.length > 0 && eligible.length === 0);
   const total = Object.values(picked).reduce((a, v) => a + n(v), 0);
   const need = proposal?.need;
   const save = async () => {
@@ -422,6 +450,8 @@ function RollAllocationModal({ lay, onClose, onSaved }: { lay: any; onClose: () 
     } catch (e) { toast(errMsg(e), 'error'); } finally { setBusy(false); }
   };
   return (
+    // opened from a right-aligned table cell
+    <div className="text-left">
     <Modal open onClose={onClose} title={`Roll allocation — lay ${lay.lay_no}`} size="full"
       subtitle="Reserve fabric rolls for this lay — the auto proposal can be changed roll by roll"
       footerStart={<><b>{Object.values(picked).filter((v) => n(v) > 0).length}</b> rolls · <b>{fmtNumber(total, 3)}</b> KG picked{need ? <> of <b>{fmtNumber(need.qty, 3)}</b> {need.basis === 'M' ? 'M' : 'KG'} needed</> : null}</>}
@@ -437,6 +467,14 @@ function RollAllocationModal({ lay, onClose, onSaved }: { lay: any; onClose: () 
           <MetricTile label="Not eligible" value={ineligible.length} tone={ineligible.length ? 'amber' : 'slate'} />
         </div>
         <p className="text-ink-secondary">Rule (doc §8–§10): same job, colour, fabric, QC passed, GSM / width within tolerance; same shade / lot for one lay first, then FIFO; the last roll is taken partly and keeps its balance. Nothing is consumed until the lay is cut.</p>
+        {((meta?.problems || []).length > 0 || (eligible.length === 0 && (meta?.other_fabric || []).length > 0)) && (
+          <div className="space-y-1 rounded-lg border border-red-300 bg-red-50 px-3 py-2 text-red-950" id="alloc-problems">
+            {(meta.problems || []).map((p: string) => <p key={p} className="font-semibold">{p}</p>)}
+            {eligible.length === 0 && (meta.other_fabric || []).length > 0 && (
+              <p>{meta.color_name} of this job is in stock as another fabric: {meta.other_fabric.map((r: any) => `${r.roll_no} · ${r.fabric_name} · ${fmtNumber(r.balance_kg, 2)} KG`).join('; ')}. This cut plan is on {meta.fabric_name}.</p>
+            )}
+          </div>
+        )}
         <h3 className="border-b border-surface-divider pb-1.5 text-small font-semibold uppercase tracking-wider text-ink-secondary">Eligible rolls</h3>
         <table className="w-full border" id="alloc-rolls">
           <thead className="bg-surface-muted text-left text-ink-secondary"><tr><th className="p-1.5">Roll</th><th className="p-1.5">Shade / Lot</th><th className="p-1.5">GRN</th><th className="p-1.5 text-right">GSM</th><th className="p-1.5 text-right">Width</th>
@@ -460,16 +498,17 @@ function RollAllocationModal({ lay, onClose, onSaved }: { lay: any; onClose: () 
             })}
           </tbody>
         </table>
-        <button className="text-xs font-semibold text-brand-700 hover:underline" onClick={() => setShowAll(!showAll)}>{showAll ? 'Hide' : 'Show'} {ineligible.length} roll(s) that are not eligible</button>
+        <button className="text-xs font-semibold text-brand-700 hover:underline" onClick={() => setOpen(!showAll)}>{showAll ? 'Hide' : 'Show'} {ineligible.length} roll(s) that are not eligible</button>
         {showAll && (
           <table className="w-full border text-ink-secondary" id="alloc-ineligible">
-            <thead className="bg-surface-muted text-left"><tr><th className="p-1.5">Roll</th><th className="p-1.5">Job</th><th className="p-1.5">Shade / Lot</th><th className="p-1.5 text-right">Free KG</th><th className="p-1.5">Why not</th></tr></thead>
+            <thead className="bg-surface-muted text-left"><tr><th className="p-1.5">Roll</th><th className="p-1.5">Job</th><th className="p-1.5">Shade / Lot</th><th className="p-1.5 text-right">Free KG</th><th className="p-1.5">Why not</th><th className="p-1.5">What to do</th></tr></thead>
             <tbody>{ineligible.map((r) => <tr key={r.id} className="border-t"><td className="p-1.5 tabular-nums">{r.roll_no}</td><td className="p-1.5">{r.roll_job || 'general'}</td><td className="p-1.5">{r.shade || '—'} / {r.lot_no || '—'}</td>
-              <td className="p-1.5 text-right"><Qty v={r.available_kg} uom="KG" dp={2} /></td><td className="p-1.5 text-red-700">{r.reasons.join('; ')}</td></tr>)}</tbody>
+              <td className="p-1.5 text-right"><Qty v={r.available_kg} uom="KG" dp={2} /></td><td className="p-1.5 text-red-700">{r.reasons.join('; ')}</td><td className="p-1.5 text-ink">{[...new Set(r.reasons.map(whatToDo))].join(' ')}</td></tr>)}</tbody>
           </table>
         )}
       </div>
     </Modal>
+    </div>
   );
 }
 

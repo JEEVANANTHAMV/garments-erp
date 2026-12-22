@@ -16,6 +16,7 @@ import { requirePermission, requireAny } from '../../middleware/auth.js';
 import { audit } from '../../core/audit.js';
 import { s } from '../resources/schemas.js';
 import { resolveSoId } from '../stock/jobStock.routes.js';
+import { markerFabricIssue } from './layEngine.routes.js';
 import {
   KG_EPS, assertPlanCuttable, assertPlanOpen, cancelLayBundlesForRegenerate, checkOverCut, findBundleBlockers,
   generateBundlesFromOutput, hasPerm, lockPlan,
@@ -185,6 +186,13 @@ cuttingExecutionRouter.post('/marker-versions/snapshot', requireAny('PRODUCTION.
     `SELECT * FROM trx_cad_marker WHERE cad_req_id = ? AND marker_ref = ? ORDER BY sort_order, id LIMIT 1`,
     [cr.id, body.marker_ref]);
   if (!cm) throw NotFound(`Marker ${body.marker_ref} not found on CAD ${cr.req_no}`);
+
+  // a marker never takes the fabric of another marker of the CAD (client 22-Dec-2026)
+  if (body.fabric_id) {
+    const fb = await queryOne<any>(`SELECT fabric_name FROM mst_fabric WHERE id = ? AND company_id = ?`, [body.fabric_id, cid]);
+    const other = await markerFabricIssue(cid, Number(cr.id), cm.marker_ref, body.fabric_id, fb?.fabric_name ?? null);
+    if (other) throw BadRequest(other);
+  }
 
   const mj = parseJson<any>(cm.data_json, {});
   const sizes: string[] = Array.isArray(mj.sizes) ? mj.sizes.map((x: any) => String(x?.size_code ?? x?.code ?? x)) : [];

@@ -24,7 +24,13 @@ interface DcRow {
   fabric_roll_id: number; roll_no: string; lot_no: string | null; fabric_name: string; so_id: number | null; io_no: string | null;
   buyer_po_no: string | null; style_code: string | null; color_name: string; fabric_color: string; gsm: string | number | null; dia: string | null; knitting_dia: string | null;
   available_kg: number; weight_kg: number; meters: number;
+  /** the colour the knitting program (CAD) made this cloth for */
+  for_colour?: string | null;
 }
+
+const sameColour = (a: unknown, b: unknown) => String(a ?? '').trim().toUpperCase() === String(b ?? '').trim().toUpperCase();
+/** the dye colour is not the colour the cloth was knitted for (CP-IO-2026-007: two colours swapped, cutting found no roll) */
+const wrongDye = (r: DcRow) => !!r.for_colour && !!r.color_name.trim() && !sameColour(r.for_colour, r.color_name);
 
 export default function FabricProcessOutwardPage() {
   const [params, setParams] = useSearchParams();
@@ -113,7 +119,7 @@ function OutwardEditor({ id, onBack, onOpen }: { id: number | null; onBack: () =
       target_dia: d.target_dia ?? '', target_gsm: d.target_gsm ?? '', expected_return_date: d.expected_return_date ? String(d.expected_return_date).slice(0, 10) : '', remarks: d.remarks ?? '' });
     setQuote({ quotation_id: d.quotation_id ? String(d.quotation_id) : '', quotation_line_id: d.quotation_line_id ? String(d.quotation_line_id) : '', rate_per_kg: d.rate_per_kg != null ? String(d.rate_per_kg) : '' });
     setRows((d.rolls ?? []).map((r: any) => ({ fabric_roll_id: Number(r.fabric_roll_id), roll_no: r.roll_no, lot_no: r.lot_no, fabric_name: r.fabric_name, so_id: r.so_id, io_no: r.io_no,
-      buyer_po_no: r.buyer_po_no, style_code: r.style_code, color_name: r.color_name ?? '', fabric_color: r.fabric_color ?? '', gsm: r.gsm, dia: r.finishing_dia || r.dia, knitting_dia: r.knitting_dia ?? null, available_kg: n(r.weight_kg), weight_kg: n(r.weight_kg), meters: n(r.meters) })));
+      buyer_po_no: r.buyer_po_no, style_code: r.style_code, color_name: r.color_name ?? '', fabric_color: r.fabric_color ?? '', gsm: r.gsm, dia: r.finishing_dia || r.dia, knitting_dia: r.knitting_dia ?? null, available_kg: n(r.weight_kg), weight_kg: n(r.weight_kg), meters: n(r.meters), for_colour: r.for_colour ?? null })));
   }, [d]);
 
   const groups = useMemo(() => groupByJob(rows), [rows]);
@@ -127,7 +133,7 @@ function OutwardEditor({ id, onBack, onOpen }: { id: number | null; onBack: () =
           buyer_po_no: job?.buyer_po_no ?? r.buyer_po_no, style_code: job?.styles?.[0]?.style_code ?? r.style_code,
           fabric_color: r.color_name || (r.process_state === 'GREY' ? RAW_COLOUR : ''),
           color_name: dyeing ? quoteColour(quoteDoc, quote.quotation_line_id, job?.job_no ?? r.io_no) : (r.color_name || ''),
-          gsm: r.gsm, dia: (r as any).finishing_dia || r.dia, knitting_dia: (r as any).knitting_dia ?? null, available_kg: r.balance_kg, weight_kg: kgOf(r), meters: 0 });
+          gsm: r.gsm, dia: (r as any).finishing_dia || r.dia, knitting_dia: (r as any).knitting_dia ?? null, available_kg: r.balance_kg, weight_kg: kgOf(r), meters: 0, for_colour: (r as any).for_colour ?? null });
       }
       return next;
     });
@@ -144,7 +150,7 @@ function OutwardEditor({ id, onBack, onOpen }: { id: number | null; onBack: () =
       for (const l of p.lines) for (const r of l.rolls) add.push({ fabric_roll_id: Number(r.id), roll_no: r.roll_no, lot_no: r.lot_no, fabric_name: r.fabric_name, so_id: r.so_id, io_no: r.io_no,
         // fabric colour = the roll as it is (Cora / Raw for knitted fabric); the job's colour (for_colour) only suggests the dye colour
         buyer_po_no: r.buyer_po_no, style_code: null, color_name: dyeing ? (l.dye_colour ?? r.for_colour ?? '') : (r.color_name ?? ''), fabric_color: r.colour ?? '', gsm: r.gsm, dia: r.finishing_dia || r.dia, knitting_dia: r.knitting_dia ?? null,
-        available_kg: Number(r.available_kg), weight_kg: Number(r.send_kg), meters: 0 });
+        available_kg: Number(r.available_kg), weight_kg: Number(r.send_kg), meters: 0, for_colour: r.for_colour ?? null });
       if (!add.length) { toast(`${p.quotation_no}: nothing left to send (quoted KG already sent, or the job has no fabric in stock)`, 'warning'); return; }
       setRows((rs) => (replace ? add : [...rs, ...add.filter((a) => !rs.some((r) => r.fabric_roll_id === a.fabric_roll_id))]));
       const short = p.lines.filter((l: any) => l.short_kg > 0);
@@ -174,6 +180,8 @@ function OutwardEditor({ id, onBack, onOpen }: { id: number | null; onBack: () =
     if (bad) { toast(`Roll ${bad.roll_no}: KG must be between 0 and ${kg(bad.available_kg)}`, 'warning'); return; }
     const noDye = confirm && dyeing ? rows.find((r) => !r.color_name.trim()) : undefined;
     if (noDye) { toast(`Roll ${noDye.roll_no}: enter the dye colour`, 'warning'); return; }
+    const other = confirm && dyeing ? rows.filter(wrongDye) : [];
+    if (other.length && !window.confirm(`Check the dye colour — it is not the colour the cloth was knitted for:\n\n${other.map((r) => `${r.roll_no} · ${r.fabric_name}: knitted for ${r.for_colour}, dye colour ${r.color_name}`).join('\n')}\n\nCutting finds the rolls by this colour. Send it with these colours?`)) return;
     setBusy(true);
     try {
       if (!id) {
@@ -316,7 +324,8 @@ function JobGroup({ g, editable, dyeing, set, remove }: { g: { io_no: string; ro
               <td className="px-2 py-1">{r.fabric_color || '—'}</td>
               <td className="px-2 py-1">{editable
                 ? <input className={`input w-28 py-0.5 text-xs ${!r.color_name.trim() ? 'border-amber-400' : ''}`} placeholder="Dye colour *" value={r.color_name} onChange={(e) => set(r.fabric_roll_id, { color_name: e.target.value })} />
-                : (r.color_name || '—')}</td>
+                : (r.color_name || '—')}
+                {wrongDye(r) && <div className="text-micro font-semibold text-red-700" data-wrong-dye={r.roll_no}>knitted for {r.for_colour}</div>}</td>
             </>
           ) : <td className="px-2 py-1">{r.color_name || r.fabric_color || '—'}</td>}
           <td className="px-2 py-1">{r.gsm || '—'}</td>

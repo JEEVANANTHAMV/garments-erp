@@ -101,6 +101,7 @@ const STORE_ROLL_SQL = `
          fr.meters, fr.weight_kg, COALESCE(fr.issued_kg, 0) AS issued_kg,
          ROUND(COALESCE(fr.weight_kg, 0) - COALESCE(fr.issued_kg, 0), 3) AS balance_kg,
          fr.gsm, fr.dia, fr.knitting_dia, fr.finishing_dia, fr.shade, fr.color_name, fr.process_state, fr.stock_status, fr.qc_status,
+         (SELECT kp.fabric_colour FROM trx_process_receipt pr JOIN trx_knitting_program kp ON kp.id = pr.src_id WHERE pr.grn_id = fr.grn_id AND pr.src_type = 'KNITTING_PROGRAM' LIMIT 1) AS for_colour,
          fr.warehouse_id, w.warehouse_name, g.grn_no, g.grn_date,
          fr.so_id, so.so_no, COALESCE(so.io_no, so.so_no, g.internal_ir_no) AS io_no, so.buyer_po_no,
          (SELECT sol.style_id FROM trx_sales_order_line sol WHERE sol.so_id = fr.so_id ORDER BY sol.id LIMIT 1) AS style_id,
@@ -395,6 +396,7 @@ fabricProcessingRouter.get(['/fabric-process/outward/:id', '/fabric-processing/o
   if (!o) throw NotFound('Process DC not found');
   const rolls = await query<any>(
     `SELECT ri.*, st.style_code, fb.fabric_name, fr.process_state AS source_state,
+            (SELECT kp.fabric_colour FROM trx_process_receipt pr JOIN trx_knitting_program kp ON kp.id = pr.src_id WHERE pr.grn_id = fr.grn_id AND pr.src_type = 'KNITTING_PROGRAM' LIMIT 1) AS for_colour,
             COALESCE(ri.knitting_dia, fr.knitting_dia) AS knitting_dia,
             COALESCE(fr.finishing_dia, ri.dia, fr.dia) AS finishing_dia,
             GREATEST(0, ROUND(ri.weight_kg - ri.good_kg - ri.reject_kg - ri.loss_kg, 3)) AS balance_kg

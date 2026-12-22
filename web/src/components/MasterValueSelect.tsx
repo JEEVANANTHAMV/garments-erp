@@ -21,20 +21,24 @@ export function useMasterValues(type: MasterAttr) {
   });
 }
 
-export function MasterValueSelect({ type, label, value, onChange, disabled, id, className = '', compact }: {
-  type: MasterAttr; label?: string; value: string | null | undefined; onChange: (v: string) => void;
+export function MasterValueSelect({ type, also, label, value, onChange, disabled, id, className = '', compact }: {
+  type: MasterAttr;
+  /** a second master list offered below (specialized part names + garment parts), so a part has one name everywhere */
+  also?: { type: MasterAttr; label: string; own: string }; label?: string; value: string | null | undefined; onChange: (v: string) => void;
   disabled?: boolean; id?: string; className?: string; compact?: boolean;
 }) {
   const toast = useToast();
   const qc = useQueryClient();
   const { data = [], isLoading } = useMasterValues(type);
+  const second = useMasterValues(also?.type ?? type);
+  const more = useMemo(() => (also ? (second.data ?? []).map((d) => d.attr_value).filter((v) => !data.some((d) => d.attr_value.toUpperCase() === v.toUpperCase())) : []), [also, second.data, data]);
   const [adding, setAdding] = useState(false);
   const [draft, setDraft] = useState('');
   const options = useMemo(() => {
     const vals = data.map((d) => d.attr_value);
-    if (value && !vals.some((v) => v.toUpperCase() === String(value).toUpperCase())) vals.unshift(String(value));
+    if (value && ![...vals, ...more].some((v) => v.toUpperCase() === String(value).toUpperCase())) vals.unshift(String(value));
     return vals;
-  }, [data, value]);
+  }, [data, more, value]);
 
   const create = async () => {
     const v = draft.trim();
@@ -64,7 +68,12 @@ export function MasterValueSelect({ type, label, value, onChange, disabled, id, 
         <select className={`${input} w-full`} id={id} disabled={disabled} value={value ?? ''}
           onChange={(e) => { if (e.target.value === '__add__') { setAdding(true); setDraft(''); } else onChange(e.target.value); }}>
           <option value="">{isLoading ? 'Loading…' : '— Select —'}</option>
-          {options.map((o) => <option key={o} value={o}>{o}</option>)}
+          {also ? (
+            <>
+              <optgroup label={also.own}>{options.map((o) => <option key={o} value={o}>{o}</option>)}</optgroup>
+              <optgroup label={also.label}>{more.map((o) => <option key={o} value={o}>{o}</option>)}</optgroup>
+            </>
+          ) : options.map((o) => <option key={o} value={o}>{o}</option>)}
           {!disabled && <option value="__add__">+ Add new…</option>}
         </select>
       )}
