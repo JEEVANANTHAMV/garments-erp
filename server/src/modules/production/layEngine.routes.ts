@@ -452,6 +452,26 @@ export async function planFabricIssue(cid: number, plan: {
   return `Wrong fabric for this colour: in ${cad.req_no} ${plan.color_name} is cut from ${say(ofColour)}, not from ${say(ofFabric)}. Change the Fabric of the cut plan to ${[...new Set(ofColour.map((m) => m.fabric_type))].join(' / ')}`;
 }
 
+/** Colours the job's CADs plan on this fabric (markers + fabric program), to guide a roll colour correction. Null = no CAD / fabric not in it. */
+export async function fabricPlanColours(cid: number, ioNos: (string | null | undefined)[], soId: number, fabricId: number, fabricName: string | null) {
+  const ios = ioNos.filter(Boolean) as string[];
+  if (!ios.length) return null;
+  const cads = await query<any>(`SELECT id, req_no, style_id FROM trx_cad_requirement WHERE company_id = ? AND internal_ir_no IN (?) AND status NOT IN ('OBSOLETE', 'SUPERSEDED') ORDER BY id`, [cid, ios]);
+  const colours = new Map<string, string>(); const nos: string[] = [];
+  for (const cad of cads) {
+    const markers = await cadMarkers(Number(cad.id));
+    const isFabric = await markerFabricMatcher(cid, markers, soId, cad.style_id ? Number(cad.style_id) : null);
+    const mine = markers.filter((m) => isFabric(m, fabricId, fabricName));
+    if (!mine.length) continue;
+    nos.push(cad.req_no);
+    const names = mine.flatMap((m) => m.colorways.filter((c) => c.cut_quantities.some((x) => x > 0)).map((c) => c.color_name));
+    const types = new Set(mine.map((m) => norm(m.fabric_type)));
+    const fp = await query<any>(`SELECT DISTINCT fabric_type, color_name FROM trx_cad_fabric_program WHERE cad_req_id = ? AND sheet_type = 'FABRIC_PROGRAM' AND color_name IS NOT NULL`, [cad.id]);
+    for (const c of [...names, ...fp.filter((r) => types.has(norm(r.fabric_type))).map((r) => String(r.color_name))]) if (!colours.has(norm(c))) colours.set(norm(c), c);
+  }
+  return nos.length ? { cad_nos: nos, colours: [...colours.values()] } : null;
+}
+
 /** A CAD marker used on another fabric of the same CAD (marker 2A single jersey on a waffle cut plan), or null. */
 export async function markerFabricIssue(cid: number, cadReqId: number, markerRef: string, fabricId: number | null, fabricName: string | null): Promise<string | null> {
   if (!fabricId) return null;

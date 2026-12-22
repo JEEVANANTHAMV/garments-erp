@@ -124,7 +124,7 @@ async function whName(tx: Tx, id: number | null | undefined) {
 interface QuoteHold { id: number; quotation_id: number; quotation_no: string; qty_kg: number; sent_kg: number; open_kg: number; qty_m: number | null }
 interface LayHold { id: number; lay_id: number; lay_no: string | null; alloc_kg: number }
 
-async function rollHolds(tx: Tx, rollId: number) {
+export async function rollHolds(tx: Tx, rollId: number) {
   const quotes = (await txQuery<any>(tx, `SELECT qr.id, qr.quotation_id, q.quotation_no, qr.qty_kg, qr.qty_m,
         COALESCE((SELECT SUM(ri.weight_kg) FROM trx_fabric_process_roll_in ri JOIN trx_fabric_process_order o ON o.id = ri.fpo_id
                    WHERE ri.fabric_roll_id = qr.fabric_roll_id AND o.quotation_id = qr.quotation_id AND o.status <> 'CANCELLED'), 0) sent_kg

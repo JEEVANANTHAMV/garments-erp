@@ -85,10 +85,11 @@ fabricRollsRouter.get(`${BASE}/summary`, VIEW, ah(async (req, res) => {
   const loss = await queryOne<any>(`SELECT ROUND(COALESCE(SUM(s.variance_kg), 0), 3) kg, ROUND(COALESCE(SUM(s.loss_value), 0), 2) value
       FROM trx_fabric_roll_split s JOIN trx_fabric_roll fr ON fr.id = s.parent_roll_id WHERE s.status = 'POSTED' AND ${whereAll}`, p);
   const pending = await queryOne<any>(`SELECT COUNT(*) c FROM trx_fabric_roll_split WHERE company_id = ? AND status = 'PENDING_APPROVAL'`, [cid]);
+  const colour = await queryOne<any>(`SELECT COUNT(*) c FROM trx_fabric_roll_colour_fix WHERE company_id = ? AND status = 'PENDING_APPROVAL'`, [cid]);
   res.json({ data: {
     received_rolls: n(row?.received_rolls), received_kg: n(row?.received_kg), pieces_in_store: n(row?.pieces_in_store), balance_kg: n(row?.balance_kg),
     pieces_issued: n(row?.pieces_issued), split_rolls: n(row?.split_rolls), merged_rolls: n(row?.merged_rolls), cut_pieces: n(row?.cut_pieces),
-    remnants_in_store: n(row?.remnants_in_store), on_hold: n(row?.on_hold), cut_loss_kg: n(loss?.kg), cut_loss_value: n(loss?.value), pending_approvals: n(pending?.c),
+    remnants_in_store: n(row?.remnants_in_store), on_hold: n(row?.on_hold), cut_loss_kg: n(loss?.kg), cut_loss_value: n(loss?.value), pending_approvals: n(pending?.c), pending_colour_fixes: n(colour?.c),
   } });
 }));
 

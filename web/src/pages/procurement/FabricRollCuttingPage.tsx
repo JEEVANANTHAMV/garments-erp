@@ -9,6 +9,7 @@ import { Button, Input, LoadingBlock, Modal, PageHeader, Select, Tabs } from '..
 import { useToast } from '../../hooks/useToast';
 import { errText } from '../production/fabricProcess/shared';
 import { OUTPUT_LABEL, SPLIT_REASON_LABEL } from './RollActions';
+import { COLOUR_FIX_STATUS } from './RollColourModal';
 
 /**
  * Fabric roll cutting & reports (client doc "Fabric Roll Management" §4 / §12, voice note 23-Nov-2026):
@@ -82,19 +83,22 @@ export default function FabricRollCuttingPage() {
   const pending = useQuery({ queryKey: ['roll-splits', 'PENDING_APPROVAL'], queryFn: async () => (await http.get<{ data: any[] }>('/inventory/fabric-rolls/splits', { status: 'PENDING_APPROVAL' })).data ?? [] });
   const splits = useQuery({ queryKey: ['roll-splits', 'all', from, to], enabled: tab === 'splits',
     queryFn: async () => (await http.get<{ data: any[] }>('/inventory/fabric-rolls/splits', { ...(from ? { from } : {}), ...(to ? { to } : {}) })).data ?? [] });
+  const fixes = useQuery({ queryKey: ['roll-colour-fixes'], queryFn: async () => (await http.get<{ data: any[] }>('/inventory/fabric-rolls/colour-fixes')).data ?? [] });
   const transfers = useQuery({ queryKey: ['roll-transfers'], enabled: tab === 'transfers', queryFn: async () => (await http.get<{ data: any[] }>('/inventory/fabric-rolls/transfers')).data ?? [] });
   const rep = useQuery({ queryKey: ['roll-report', report, from, to], enabled: tab === 'reports',
     queryFn: async () => (await http.get<{ data: any[] }>(`/inventory/fabric-rolls/reports/${report}`, { ...(from ? { from } : {}), ...(to ? { to } : {}) })).data ?? [] });
   const def = REPORTS[report];
 
+  /** a split (split_no) or a colour correction (fix_no) */
+  const docUrl = (s: any) => `/inventory/fabric-rolls/${s.fix_no ? 'colour-fixes' : 'splits'}/${s.id}`;
   const approve = async (s: any) => {
     setBusy(s.id);
-    try { const r = await http.post<any>(`/inventory/fabric-rolls/splits/${s.id}/approve`, {}); toast(r.message, 'success'); void qc.invalidateQueries(); }
+    try { const r = await http.post<any>(`${docUrl(s)}/approve`, {}); toast(r.message, 'success'); void qc.invalidateQueries(); }
     catch (e) { toast(errText(e), 'error'); } finally { setBusy(0); }
   };
   const doReject = async () => {
     setBusy(reject.id);
-    try { const r = await http.post<any>(`/inventory/fabric-rolls/splits/${reject.id}/reject`, { remarks: rejectWhy }); toast(r.message, 'success'); setReject(null); setRejectWhy(''); void qc.invalidateQueries(); }
+    try { const r = await http.post<any>(`${docUrl(reject)}/reject`, { remarks: rejectWhy }); toast(r.message, 'success'); setReject(null); setRejectWhy(''); void qc.invalidateQueries(); }
     catch (e) { toast(errText(e), 'error'); } finally { setBusy(0); }
   };
   const exportXlsx = () => {
@@ -122,6 +126,7 @@ export default function FabricRollCuttingPage() {
         actions={<Button variant="secondary" onClick={() => nav('/procurement/fabric/roll-stock')}>Fabric Roll Stock</Button>} />
       <div className="card mb-3 px-4 pt-2"><Tabs active={tab} onChange={setTab} tabs={[
         { key: 'approvals', label: 'Approvals', count: pending.data?.length ?? 0 }, { key: 'splits', label: 'Split register' },
+        { key: 'colours', label: 'Colour corrections', count: (fixes.data ?? []).filter((f) => f.status === 'PENDING_APPROVAL').length },
         { key: 'transfers', label: 'Roll moves' }, { key: 'reports', label: 'Reports' }, { key: 'guide', label: 'Store guide' }]} /></div>
 
       {tab === 'approvals' && (pending.isLoading ? <LoadingBlock /> : table(['Split', 'Requested', 'Roll', 'Fabric', 'Reason', 'Roll KG', 'Pieces', 'Loss KG', 'Tolerance', 'By', ''], pending.data ?? [], (s) => (
@@ -154,6 +159,18 @@ export default function FabricRollCuttingPage() {
           <td className="px-2 py-2">{s.requested_by_name}</td><td className="px-2 py-2">{s.approved_by_name ?? '—'}{s.approval_remarks ? ` (${s.approval_remarks})` : ''}</td>
         </tr>), 'split-register', 'No splits yet.'))}
 
+      {tab === 'colours' && (fixes.isLoading ? <LoadingBlock /> : table(['No', 'Requested', 'Roll', 'Job', 'Fabric', 'KG', 'Colour was', 'Right colour', 'Reason', 'Status', 'By', 'Approved by', ''], fixes.data ?? [], (f) => (
+        <tr key={f.id} className="border-t border-surface-divider" data-fix={f.fix_no}>
+          <td className="px-2 py-2 font-semibold tabular-nums">{f.fix_no}</td><td className="px-2 py-2">{fmtDateTime(f.requested_at)}</td>
+          <td className="px-2 py-2 tabular-nums"><button className="text-sky-700 hover:underline" onClick={() => nav(`/production/material-trace?roll=${encodeURIComponent(f.roll_no)}`)}>{f.roll_no}</button></td>
+          <td className="px-2 py-2">{f.job_no ?? '—'}</td><td className="px-2 py-2">{f.fabric_name}</td><td className="px-2 py-2 tabular-nums">{kg(f.qty_kg)}</td>
+          <td className="px-2 py-2">{f.old_color_name ?? '—'}</td><td className="px-2 py-2 font-semibold">{f.new_color_name}</td><td className="px-2 py-2">{f.reason}</td>
+          <td className={`px-2 py-2 font-semibold ${STATUS_TONE[f.status] ?? ''}`}>{COLOUR_FIX_STATUS[f.status] ?? f.status}</td><td className="px-2 py-2">{f.requested_by_name}</td>
+          <td className="px-2 py-2">{f.approved_by_name ?? '—'}{f.approval_remarks ? ` (${f.approval_remarks})` : ''}</td>
+          <td className="px-2 py-2 whitespace-nowrap">{f.status === 'PENDING_APPROVAL' && <><Button size="sm" onClick={() => approve(f)} loading={busy === f.id} data-approve={f.fix_no}><Check size={13} /> Approve</Button>{' '}
+            <Button size="sm" variant="secondary" onClick={() => setReject(f)} data-reject={f.fix_no}><X size={13} /> Reject</Button></>}</td>
+        </tr>), 'colour-fixes', 'No colour corrections yet — use the palette button on a roll in Fabric Roll Stock.'))}
+
       {tab === 'transfers' && (transfers.isLoading ? <LoadingBlock /> : table(['Move', 'Date', 'To store', 'Bin', 'Rolls', 'KG', 'Reason', 'By'], transfers.data ?? [], (t) => (
         <tr key={t.id} className="border-t border-surface-divider">
           <td className="px-2 py-2 font-semibold tabular-nums">{t.transfer_no}</td><td className="px-2 py-2">{fmtDate(t.transfer_date)}</td><td className="px-2 py-2">{t.to_warehouse}</td>
@@ -177,9 +194,9 @@ export default function FabricRollCuttingPage() {
 
       {tab === 'guide' && <StoreGuide />}
 
-      <Modal open={!!reject} onClose={() => setReject(null)} size="sm" title={`Reject ${reject?.split_no ?? ''}`} subtitle="The roll stays as it is; the store can cut it again with the right weights."
+      <Modal open={!!reject} onClose={() => setReject(null)} size="sm" title={`Reject ${reject?.split_no ?? reject?.fix_no ?? ''}`} subtitle={reject?.fix_no ? 'The roll keeps its present colour.' : 'The roll stays as it is; the store can cut it again with the right weights.'}
         footer={<><Button variant="secondary" onClick={() => setReject(null)}>Cancel</Button><Button variant="danger" onClick={doReject} loading={!!busy} disabled={rejectWhy.trim().length < 3} id="btn-split-reject">Reject</Button></>}>
-        <Input label="Reason *" value={rejectWhy} onChange={(e) => setRejectWhy(e.target.value)} id="split-reject-reason" placeholder="e.g. re-weigh the pieces" />
+        <Input label="Reason *" value={rejectWhy} onChange={(e) => setRejectWhy(e.target.value)} id="split-reject-reason" placeholder={reject?.fix_no ? 'e.g. the cloth is the old colour' : 'e.g. re-weigh the pieces'} />
       </Modal>
     </>
   );
@@ -210,8 +227,9 @@ function StoreGuide() {
       {step(5, 'Mixed rolls warning', <p>When the rolls on one DC are from different lots, shades, Dia or GSM, the DC shows an amber warning. Check with the supervisor before sending — mixed lots in one dye batch or lay give shade variation.</p>)}
       {step(6, 'Fabric coming back', <p>Returns from a contractor or cutting go back onto the same piece. If that piece was cut meanwhile, the ERP makes a <b>return piece</b> (roll no ending -R1) — print its label.</p>)}
       {step(7, 'Move rolls', <p>Fabric Roll Stock → tick the rolls → <b>Move to store / bin</b> → store, bin and reason. Moves are dated today.</p>)}
-      {step(8, 'Labels and reprints', <p>A label can be printed once; a reprint needs a reason and the Inventory Update right. Every print is logged (Reports → Label prints).</p>)}
-      {step(9, 'Check every day', <p><b>Reports</b>: <i>Fabric with contractors</i> (what is out and for how long), <i>Remnant pieces</i> (use them first), <i>GRN: received vs pieces now</i> (KG received = in store + out + loss), <i>Roll book vs stock ledger</i> (should show no difference).</p>)}
+      {step(8, 'Wrong colour on a dyed roll', <p>Check the cloth. If only the name is wrong, Fabric Roll Stock → palette button on the roll → pick the right colour and give the reason. The supervisor approves it in <b>Colour corrections</b>. Then print a new label.</p>)}
+      {step(9, 'Labels and reprints', <p>A label can be printed once; a reprint needs a reason and the Inventory Update right. Every print is logged (Reports → Label prints).</p>)}
+      {step(10, 'Check every day', <p><b>Reports</b>: <i>Fabric with contractors</i> (what is out and for how long), <i>Remnant pieces</i> (use them first), <i>GRN: received vs pieces now</i> (KG received = in store + out + loss), <i>Roll book vs stock ledger</i> (should show no difference).</p>)}
     </div>
   );
 }

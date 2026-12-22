@@ -2,7 +2,7 @@ import { useState, useMemo } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
 import {
-  Boxes, Search, Filter, RefreshCw, Edit3, PackageCheck, Layers, X, AlertCircle, Scissors, Printer, ArrowRightLeft, GitBranch, Workflow,
+  Boxes, Search, Filter, RefreshCw, Edit3, PackageCheck, Layers, X, AlertCircle, Scissors, Printer, ArrowRightLeft, GitBranch, Workflow, Palette,
 } from 'lucide-react';
 import { http } from '../../lib/api';
 import { fmtDecimal, fmtNumber } from '../../lib/format';
@@ -10,6 +10,7 @@ import { Badge, Modal, Input, Button, Select, useDebounced } from '../../compone
 import { useToast } from '../../hooks/useToast';
 import { errText } from '../production/fabricProcess/shared';
 import { RollLabelModal, RollSplitModal, RollTransferModal } from './RollActions';
+import { RollColourModal } from './RollColourModal';
 
 /**
  * Fabric roll stock (client doc "Fabric Roll Management", voice note 23-Nov-2026): one row per physical piece.
@@ -33,6 +34,7 @@ export default function FabricRollStockPage() {
   const [sel, setSel] = useState<number[]>([]);
   const [splitId, setSplitId] = useState<number | null>(null);
   const [moveRolls, setMoveRolls] = useState<any[] | null>(null);
+  const [colourId, setColourId] = useState<number | null>(null);
   const [labelIds, setLabelIds] = useState<{ ids: number[]; reprint: boolean } | null>(null);
 
   // QC / bin edit (the stock status follows transactions and is not edited by hand)
@@ -120,7 +122,7 @@ export default function FabricRollStockPage() {
         </div>
         <div className="flex items-center gap-2 flex-wrap">
           <Button variant="secondary" onClick={() => nav('/procurement/fabric/roll-cutting')} id="btn-roll-cutting"><GitBranch size={14} className="text-purple-600" /> Roll cutting &amp; reports
-            {n(s?.pending_approvals) > 0 && <span className="ml-1 rounded-full bg-amber-100 px-1.5 text-micro font-semibold text-amber-800">{s.pending_approvals}</span>}</Button>
+            {n(s?.pending_approvals) + n(s?.pending_colour_fixes) > 0 && <span className="ml-1 rounded-full bg-amber-100 px-1.5 text-micro font-semibold text-amber-800">{n(s.pending_approvals) + n(s.pending_colour_fixes)}</span>}</Button>
           <Button variant="secondary" onClick={() => nav('/procurement/fabric/orders')}><Layers size={14} className="text-emerald-600" /> Fabric Orders</Button>
           <Button variant="secondary" onClick={() => nav('/procurement/fabric/grn')}><PackageCheck size={14} className="text-emerald-600" /> Fabric GRNs</Button>
           <Button onClick={() => nav('/procurement/fabric/grn/new')}><PackageCheck size={14} /> Inward New Rolls</Button>
@@ -260,6 +262,7 @@ export default function FabricRollStockPage() {
                       <div className="flex items-center justify-center gap-1">
                         {canCut && <button onClick={() => setSplitId(Number(r.id))} className="p-1 text-ink-secondary hover:text-purple-700 hover:bg-purple-50 rounded" title="Cut this roll into pieces" data-action="split"><Scissors size={14} /></button>}
                         {inStore(r) && <button onClick={() => setLabelIds({ ids: [Number(r.id)], reprint: n(r.label_prints) > 0 })} className="p-1 text-ink-secondary hover:text-sky-700 hover:bg-sky-50 rounded" title={n(r.label_prints) > 0 ? 'Reprint label' : 'Print label'} data-action="label"><Printer size={14} /></button>}
+                        {inStore(r) && (r.color_name || r.process_state !== 'GREY') && <button onClick={() => setColourId(Number(r.id))} className="p-1 text-ink-secondary hover:text-rose-700 hover:bg-rose-50 rounded" title="Correct roll colour" data-action="colour"><Palette size={14} /></button>}
                         <button onClick={() => nav(`/production/material-trace?roll=${encodeURIComponent(r.roll_no)}`)} className="p-1 text-ink-secondary hover:text-indigo-700 hover:bg-indigo-50 rounded" title="Trace / genealogy / history" data-action="trace"><Workflow size={14} /></button>
                         {live && <button onClick={() => handleOpenEdit(r)} className="p-1 text-ink-secondary hover:text-sky-700 hover:bg-sky-50 rounded" title="QC status / bin" data-action="edit"><Edit3 size={14} /></button>}
                       </div>
@@ -289,6 +292,7 @@ export default function FabricRollStockPage() {
         </Modal>
       )}
       <RollSplitModal rollId={splitId} open={!!splitId} onClose={() => { setSplitId(null); void refetch(); void summary.refetch(); }} />
+      <RollColourModal rollId={colourId} onClose={() => setColourId(null)} onDone={() => { void refetch(); void summary.refetch(); }} />
       <RollTransferModal rolls={moveRolls ?? []} open={!!moveRolls} onClose={() => setMoveRolls(null)} onDone={() => { setSel([]); void refetch(); }} />
       <RollLabelModal rollIds={labelIds?.ids ?? null} reprint={labelIds?.reprint} open={!!labelIds} onClose={() => { setLabelIds(null); void refetch(); }} />
     </div>

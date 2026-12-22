@@ -7,6 +7,7 @@ import { useAuth } from '../../lib/auth';
 import { JobSelect } from '../../components/JobSelect';
 import { SearchSelect, StatusChip, Qty, UomInput, MetricTile, errMsg, ratioText } from './cuttingUi';
 import { LayBundlesModal } from './LayBundlesModal';
+import { RollColourModal } from '../procurement/RollColourModal';
 
 /**
  * Lay Planner — CAD marker → automatic lay calculation → roll allocation → issue → receive → spreading → cut
@@ -401,7 +402,7 @@ function whatToDo(reason: string): string {
   if (/^QC /.test(reason)) return 'Pass it in fabric QC first.';
   if (/^General stock/.test(reason)) return 'Transfer the roll to this job (Job Stock Transfer).';
   if (/^Job /.test(reason)) return 'It belongs to another job — transfer it to this job if it may be used.';
-  if (/^Colour /.test(reason)) return 'It is in stock as another colour. If the cloth is really this colour, the dye colour was entered wrong on the dyeing quotation / DC.';
+  if (/^Colour /.test(reason)) return 'It is in stock as another colour. If the cloth is really this colour, the dye colour was entered wrong: use Correct roll colour.';
   if (/^GSM /.test(reason)) return 'GSM is outside the tolerance — use another roll or ask CAD for a marker of this GSM.';
   if (/^Width /.test(reason)) return 'The roll is narrower than the marker. Check that the lay uses the marker of this fabric.';
   if (/^Reserved/.test(reason)) return 'Release it from the other lay first.';
@@ -418,6 +419,7 @@ function RollAllocationModal({ lay, onClose, onSaved }: { lay: any; onClose: () 
   const [picked, setPicked] = useState<Record<number, string>>({});
   const [meta, setMeta] = useState<any>(null);
   const [open, setOpen] = useState<boolean | null>(null);
+  const [fixRoll, setFixRoll] = useState<number | null>(null);
   const [busy, setBusy] = useState(false);
   const load = async () => {
     const [r, p] = await Promise.all([
@@ -450,8 +452,8 @@ function RollAllocationModal({ lay, onClose, onSaved }: { lay: any; onClose: () 
     } catch (e) { toast(errMsg(e), 'error'); } finally { setBusy(false); }
   };
   return (
-    // opened from a right-aligned table cell
-    <div className="text-left">
+    // opened from a right-aligned, no-wrap table cell
+    <div className="whitespace-normal text-left">
     <Modal open onClose={onClose} title={`Roll allocation — lay ${lay.lay_no}`} size="full"
       subtitle="Reserve fabric rolls for this lay — the auto proposal can be changed roll by roll"
       footerStart={<><b>{Object.values(picked).filter((v) => n(v) > 0).length}</b> rolls · <b>{fmtNumber(total, 3)}</b> KG picked{need ? <> of <b>{fmtNumber(need.qty, 3)}</b> {need.basis === 'M' ? 'M' : 'KG'} needed</> : null}</>}
@@ -503,11 +505,13 @@ function RollAllocationModal({ lay, onClose, onSaved }: { lay: any; onClose: () 
           <table className="w-full border text-ink-secondary" id="alloc-ineligible">
             <thead className="bg-surface-muted text-left"><tr><th className="p-1.5">Roll</th><th className="p-1.5">Job</th><th className="p-1.5">Shade / Lot</th><th className="p-1.5 text-right">Free KG</th><th className="p-1.5">Why not</th><th className="p-1.5">What to do</th></tr></thead>
             <tbody>{ineligible.map((r) => <tr key={r.id} className="border-t"><td className="p-1.5 tabular-nums">{r.roll_no}</td><td className="p-1.5">{r.roll_job || 'general'}</td><td className="p-1.5">{r.shade || '—'} / {r.lot_no || '—'}</td>
-              <td className="p-1.5 text-right"><Qty v={r.available_kg} uom="KG" dp={2} /></td><td className="p-1.5 text-red-700">{r.reasons.join('; ')}</td><td className="p-1.5 text-ink">{[...new Set(r.reasons.map(whatToDo))].join(' ')}</td></tr>)}</tbody>
+              <td className="p-1.5 text-right"><Qty v={r.available_kg} uom="KG" dp={2} /></td><td className="p-1.5 text-red-700">{r.reasons.join('; ')}</td><td className="p-1.5 text-ink">{[...new Set(r.reasons.map(whatToDo))].join(' ')}
+                {r.reasons.some((x: string) => /^Colour /.test(x)) && mine(r) === 0 && <button className="ml-1 font-semibold text-brand-700 hover:underline" data-fix-colour={r.roll_no} onClick={() => setFixRoll(r.id)}>Correct roll colour</button>}</td></tr>)}</tbody>
           </table>
         )}
       </div>
     </Modal>
+    <RollColourModal rollId={fixRoll} preset={meta?.color_name} onClose={() => setFixRoll(null)} onDone={() => { load().catch((e) => toast(errMsg(e), 'error')); }} />
     </div>
   );
 }
