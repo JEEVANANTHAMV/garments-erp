@@ -428,6 +428,8 @@ async function loadPeople(cid: number, ids: number[], out: Map<number, OrderFact
     const old_values = asJson(r.old_values);
     const new_values = asJson(r.new_values);
     for (const ref of refs.get(`${r.table_name}:${r.record_id}`) ?? []) {
+      // the style is shared: only edits made while this order existed concern it
+      if (r.table_name === 'mst_style' && new Date(r.changed_at) < new Date(ref.f.so.created_at)) continue;
       ref.f.changes.push({ ...r, old_values, new_values, stage: ref.stage, doc: ref.doc, link: ref.link });
     }
     for (const values of [old_values, new_values]) {

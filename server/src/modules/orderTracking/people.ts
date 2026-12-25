@@ -99,9 +99,12 @@ export function changeLog(f: OrderFacts, money: boolean): Change[] {
     // saved again with nothing different is not a change
     if (a.action === 'UPDATE' && !fields.length && !hidden && !costing && a.old_values && a.new_values) continue;
     const v = a.new_values ?? {};
+    // a note such as {action: 'POST'} or {status: 'APPROVED'} is the headline, not a field
+    const action = typeof v.action === 'string' ? String(v.action).charAt(0) + String(v.action).slice(1).toLowerCase().replace(/_/g, ' ') : verb(a);
     list.push({
-      at: iso(a.changed_at), by: a.by_name, stage: a.stage, doc: a.doc, link: a.link, action: verb(a),
-      reason: v.reason ?? v.size_tolerance_override ?? (hidden ? 'Amounts were also changed' : null), fields: fields.filter((x) => x.field !== 'Reason'),
+      at: iso(a.changed_at), by: a.by_name, stage: a.stage, doc: a.doc, link: a.link, action,
+      reason: v.reason ?? v.remarks ?? v.size_tolerance_override ?? (hidden ? 'Amounts were also changed' : null),
+      fields: fields.filter((x) => !['Reason', 'Action', 'Remarks'].includes(x.field) || x.from != null).filter((x) => !(x.from == null && x.to?.toLowerCase() === action.toLowerCase())),
     });
   }
   const mapName = (id: unknown) => f.colourMaps.find((m) => Number(m.id) === Number(id));
