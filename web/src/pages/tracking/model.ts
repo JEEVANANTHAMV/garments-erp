@@ -11,6 +11,7 @@ export interface OrderSummary {
   health: Health; progress: number; current: { key: string; label: string; pct: number; status: StageStatus } | null;
   strip: StripStep[]; cut: number; sewn: number; packed: number; shipped: number;
   last_activity: string | null; idle_days: number | null; alert_count: number; top_alert: string | null; scheduled: boolean;
+  assigned_to: string | null; involved: string[]; last_by: string | null; last_by_date: string | null;
 }
 export interface Doc { type: string; no: string; date: string | null; due?: string | null; status?: string | null; qty?: number | null; unit?: string; party?: string | null; link?: string | null; overdue?: boolean }
 export interface Stage {
@@ -18,15 +19,24 @@ export interface Stage {
   planned_start: string | null; planned_end: string | null; due: string | null; actual_start: string | null; actual_end: string | null;
   overdue_days: number; late_days: number; note: string | null; docs: Doc[];
 }
+export interface Change {
+  at: string; by: string | null; stage: string; doc: string; link: string | null; action: string; reason: string | null;
+  fields: { field: string; from: string | null; to: string | null }[];
+}
+export interface OrderPeople {
+  assigned_to: string | null; owner: { user_id: number; name: string } | null;
+  followers: { id: number; user_id: number; name: string; added_by: string | null }[];
+  team: { name: string; roles: string[]; areas: string[]; days: number; last: string | null }[];
+}
 export interface OrderDetail {
-  summary: OrderSummary; stages: Stage[];
+  summary: OrderSummary; stages: Stage[]; people: OrderPeople; changes: Change[];
   alerts: { severity: 'HIGH' | 'MEDIUM' | 'INFO'; stage: string; text: string }[];
   position: { key: string; label: string; qty: number }[];
   contractors: { challan_no: string; process: string | null; party: string; sent: number; received: number; pending: number; date: string | null; due: string | null; overdue_days: number }[];
   matrix: { part: string; color: string; size: string; ordered: number; cut: number; sewn: number; finished: number; fg: number; packed: number }[];
   events: { date: string; at: string; stage: string; title: string; detail: string | null; by: string | null }[];
   schedule: { id: number; tna_no: string; status: string; shipment_date: string | null;
-    milestones: { code: string; name: string; planned_start: string | null; planned_end: string | null; actual_end: string | null; status: string }[] } | null;
+    milestones: { code: string; name: string; planned_start: string | null; planned_end: string | null; actual_end: string | null; status: string; completed_by: string | null }[] } | null;
 }
 
 /** Most urgent first. */

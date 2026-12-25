@@ -10,6 +10,7 @@ import { Button, EmptyState, ErrorState, Input, LoadingBlock, Select, StatusBadg
 import { useToast } from '../../hooks/useToast';
 import { HEALTH, STATUS_LABEL, STEP_TONE, type OrderDetail, type Stage } from './model';
 import { HealthBadge, Ring, ShipDate, StageStrip } from './parts';
+import { Changes, PeopleCard, Team } from './People';
 
 const qty = (v: number | null | undefined, unit = '') => (v == null ? '—' : `${fmtNumber(v, Number.isInteger(v) ? 0 : 2)}${unit ? ` ${unit}` : ''}`);
 const POSITION_TONE: Record<string, string> = {
@@ -21,6 +22,7 @@ export default function OrderTrackDetailPage() {
   const { id } = useParams();
   const { company } = useAuth();
   const [tab, setTab] = useState('journey');
+  const [person, setPerson] = useState('');
   const q = useQuery({
     queryKey: ['order-tracking', company?.id, id], staleTime: 30_000, refetchOnMount: 'always', retry: 1,
     queryFn: async () => (await http.get<{ data: OrderDetail }>(`/order-tracking/${id}`)).data,
@@ -53,7 +55,7 @@ export default function OrderTrackDetailPage() {
               <Fact label="Buyer PO">{o.buyer_po_no || '—'}</Fact>
               <Fact label="Quantity">{fmtNumber(o.qty)} {o.unit}{o.unit === 'sets' ? ` · ${fmtNumber(o.pcs)} pcs` : ''}</Fact>
               <Fact label="Ship date"><ShipDate o={o} /></Fact>
-              <Fact label="Merchandiser">{o.merchandiser || '—'}</Fact>
+              <Fact label="Assigned to">{o.assigned_to || '—'}</Fact>
               <Fact label={o.value != null ? 'Order value' : 'Last activity'}>{o.value != null ? fmtMoney(o.value, o.currency ?? '') : fmtDate(o.last_activity)}</Fact>
             </dl>
           </div>
@@ -94,10 +96,13 @@ export default function OrderTrackDetailPage() {
         </section>
       </div>
 
+      <PeopleCard d={d} onChanged={() => void q.refetch()} />
+
       <div className="mt-4">
         <Tabs active={tab} onChange={setTab} tabs={[
           { key: 'journey', label: 'Journey' }, { key: 'pieces', label: 'Where the pieces are' }, { key: 'matrix', label: 'Colour & size' },
-          { key: 'history', label: `History (${d.events.length})` }, { key: 'schedule', label: 'Schedule' },
+          { key: 'history', label: `History (${d.events.length})` }, { key: 'changes', label: `Changes (${d.changes.length})` },
+          { key: 'team', label: `Team (${d.people.team.length})` }, { key: 'schedule', label: 'Schedule' },
         ]} />
       </div>
       <div>
@@ -105,6 +110,8 @@ export default function OrderTrackDetailPage() {
         {tab === 'pieces' && <Pieces d={d} />}
         {tab === 'matrix' && <Matrix d={d} />}
         {tab === 'history' && <History d={d} />}
+        {tab === 'changes' && <Changes d={d} person={person} onPerson={setPerson} />}
+        {tab === 'team' && <Team d={d} onPick={(name) => { setPerson(name); setTab('changes'); }} />}
         {tab === 'schedule' && <Schedule d={d} onChanged={() => void q.refetch()} />}
       </div>
     </div>
@@ -330,11 +337,11 @@ function Schedule({ d, onChanged }: { d: OrderDetail; onChanged: () => void }) {
         </div>
       </div>
       <div className="overflow-x-auto"><table className="w-full">
-        <thead><tr>{['Activity', 'Planned start', 'Planned end', 'Finished', 'Status'].map((h) => <th key={h} scope="col" className="th">{h}</th>)}</tr></thead>
+        <thead><tr>{['Activity', 'Planned start', 'Planned end', 'Finished', 'Done by', 'Status'].map((h) => <th key={h} scope="col" className="th">{h}</th>)}</tr></thead>
         <tbody>{d.schedule.milestones.map((m) => {
           const late = m.status !== 'COMPLETED' && !!m.planned_end && m.planned_end < today;
           return <tr key={m.code} className="row-hover"><td className="td">{m.name}</td><td className="td">{fmtDate(m.planned_start)}</td>
-            <td className={clsx('td', late && 'font-semibold text-status-error-text')}>{fmtDate(m.planned_end)}</td><td className="td">{m.actual_end ? fmtDate(m.actual_end) : '—'}</td>
+            <td className={clsx('td', late && 'font-semibold text-status-error-text')}>{fmtDate(m.planned_end)}</td><td className="td">{m.actual_end ? fmtDate(m.actual_end) : '—'}</td><td className="td">{m.completed_by ?? '—'}</td>
             <td className="td"><StatusBadge value={late ? 'OVERDUE' : m.status} /></td></tr>;
         })}</tbody>
       </table></div>

@@ -20,9 +20,9 @@ const SORTS: Record<string, { label: string; fn: (a: OrderSummary, b: OrderSumma
 };
 
 function downloadCsv(rows: OrderSummary[]) {
-  const head = ['I/O No', 'Order No', 'Buyer', 'Buyer PO', 'Style', 'Qty', 'Unit', 'Ship date', 'Days left', 'Status', 'Progress %', 'Now at', 'Cut', 'Sewn', 'Packed', 'Dispatched pcs', 'Last activity', 'Needs attention'];
+  const head = ['I/O No', 'Order No', 'Buyer', 'Buyer PO', 'Style', 'Qty', 'Unit', 'Ship date', 'Days left', 'Status', 'Progress %', 'Now at', 'Cut', 'Sewn', 'Packed', 'Dispatched pcs', 'Last activity', 'Assigned to', 'Last change by', 'Last change on', 'Needs attention'];
   const body = rows.map((o) => [o.job_no, o.so_no, o.buyer, o.buyer_po_no, o.styles.map((s) => s.code).join(' / '), o.qty, o.unit, o.ship_date, o.days_left,
-    HEALTH[o.health].label, o.progress, o.current?.label ?? 'Completed', o.cut, o.sewn, o.packed, o.shipped, o.last_activity, o.top_alert]);
+    HEALTH[o.health].label, o.progress, o.current?.label ?? 'Completed', o.cut, o.sewn, o.packed, o.shipped, o.last_activity, o.assigned_to, o.last_by, o.last_by_date, o.top_alert]);
   // cells that a spreadsheet would read as a formula are quoted as text
   const cell = (v: unknown) => `"${String(v ?? '').replace(/^([=+@-])(?!\d)/, "'$1").replace(/"/g, '""')}"`;
   const url = URL.createObjectURL(new Blob(['﻿' + [head, ...body].map((r) => r.map(cell).join(',')).join('\r\n')], { type: 'text/csv;charset=utf-8' }));
@@ -41,6 +41,7 @@ export default function OrderTrackerPage() {
   const stage = params.get('stage') ?? '';
   const buyer = params.get('buyer') ?? '';
   const search = params.get('q') ?? '';
+  const person = params.get('person') ?? '';
   const sort = SORTS[params.get('sort') ?? ''] ? params.get('sort')! : 'urgent';
   const set = (patch: Record<string, string>) => {
     const next = new URLSearchParams(params);
@@ -57,9 +58,9 @@ export default function OrderTrackerPage() {
   // search and buyer narrow everything; the status tiles and stage chips count what is left
   const scoped = useMemo(() => {
     const needle = search.trim().toLowerCase();
-    return all.filter((o) => (!buyer || o.buyer === buyer)
-      && (!needle || [o.job_no, o.so_no, o.buyer, o.buyer_po_no, ...o.styles.flatMap((s) => [s.code, s.name])].some((v) => String(v ?? '').toLowerCase().includes(needle))));
-  }, [all, search, buyer]);
+    return all.filter((o) => (!buyer || o.buyer === buyer) && (!person || (person === '-' ? !o.assigned_to : o.assigned_to === person || o.involved.includes(person)))
+      && (!needle || [o.job_no, o.so_no, o.buyer, o.buyer_po_no, o.assigned_to, o.last_by, ...o.styles.flatMap((s) => [s.code, s.name])].some((v) => String(v ?? '').toLowerCase().includes(needle))));
+  }, [all, search, buyer, person]);
   const inView = (o: OrderSummary) => view === 'all' || (view === 'open' ? isOpen(o.health) : view === 'attention' ? isOpen(o.health) && o.alert_count > 0 : o.health === view);
   const viewed = scoped.filter(inView);
   const stages = useMemo(() => {
@@ -78,6 +79,7 @@ export default function OrderTrackerPage() {
   const pages = Math.max(Math.ceil(rows.length / PAGE), 1);
   const shown = rows.slice((Math.min(page, pages) - 1) * PAGE, Math.min(page, pages) * PAGE);
   const buyers = useMemo(() => [...new Set(all.map((o) => o.buyer).filter(Boolean) as string[])].sort(), [all]);
+  const persons = useMemo(() => [...new Set(all.flatMap((o) => [...(o.assigned_to ? [o.assigned_to] : []), ...o.involved]))].sort(), [all]);
   const count = (f: (o: OrderSummary) => boolean) => scoped.filter(f).length;
   const openOrders = scoped.filter((o) => isOpen(o.health));
 
@@ -123,9 +125,12 @@ export default function OrderTrackerPage() {
         </section>}
 
         <div className="mt-3 flex flex-wrap items-center gap-2">
-          <SearchInput className="w-full sm:w-72" value={search} onChange={(v) => set({ q: v })} placeholder="I/O, order, buyer PO or style…" />
+          <SearchInput className="w-full sm:w-72" value={search} onChange={(v) => set({ q: v })} placeholder="I/O, order, buyer PO, style or person…" />
           <Select aria-label="Buyer" className="w-52" value={buyer} onChange={(e) => set({ buyer: e.target.value })}>
             <option value="">All buyers</option>{buyers.map((b) => <option key={b} value={b}>{b}</option>)}
+          </Select>
+          <Select aria-label="Person" className="w-52" value={person} onChange={(e) => set({ person: e.target.value })}>
+            <option value="">All people</option><option value="-">Not assigned to anyone</option>{persons.map((p) => <option key={p} value={p}>{p}</option>)}
           </Select>
           <Select aria-label="Show" className="w-48" value={view} onChange={(e) => set({ view: e.target.value === 'open' ? '' : e.target.value, stage: '' })}>
             <option value="open">Open orders</option><option value="attention">Needs attention</option><option value="all">All orders</option>
@@ -156,6 +161,10 @@ export default function OrderTrackerPage() {
                   <p className="mt-1 flex items-center gap-1 text-caption text-ink-secondary">
                     {o.top_alert && o.alert_count > 0 ? <><AlertTriangle size={12} className="shrink-0 text-status-warning-label" /><span className="truncate">{o.top_alert}{o.alert_count > 1 ? ` (+${o.alert_count - 1} more)` : ''}</span></>
                       : <span>{o.last_activity ? `Last activity ${fmtDate(o.last_activity)}` : 'No activity yet'}</span>}
+                  </p>
+                  <p className="mt-0.5 truncate text-caption text-ink-secondary">
+                    Assigned: <span className={clsx('font-semibold', o.assigned_to ? 'text-ink' : 'text-status-warning-label')}>{o.assigned_to ?? 'nobody'}</span>
+                    {o.last_by && <> · Last change: <span className="font-semibold text-ink">{o.last_by}</span>, {fmtDate(o.last_by_date)}</>}
                   </p>
                 </div>
                 <dl className="grid grid-cols-2 gap-x-3 gap-y-0.5 text-small md:grid-cols-[auto_1fr]">
