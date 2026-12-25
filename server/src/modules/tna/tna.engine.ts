@@ -1,4 +1,6 @@
 import { query, queryOne, txQuery, txExecute } from '../../config/db.js';
+import { loadFacts } from '../orderTracking/facts.js';
+import { computeOrder, STAGES, ymd } from '../orderTracking/compute.js';
 
 export interface WorkingCalendarConfig {
   workingDays: Set<number>; // 0=Sunday, 1=Monday, etc.
@@ -241,166 +243,37 @@ export async function evaluateTnaHealth(tnaId: number, companyId: number, tx?: a
 }
 
 /**
- * Synchronize live ERP transactions with T&A activities.
+ * Synchronize live ERP transactions with T&A activities. The Order Tracker works out every step from the records the
+ * floor enters, so the plan and the tracker always agree. Ticks made by a person are never undone.
  */
-export async function syncErpEventsToTna(tnaId: number, companyId: number, tx?: any) {
-  const runner = tx ? (sql: string, params: any[]) => txQuery(tx, sql, params) : query;
-  const exec = tx ? (sql: string, params: any[]) => txExecute(tx, sql, params) : query;
+export async function syncErpEventsToTna(tnaId: number, companyId: number) {
+  const tna = await queryOne<any>(`SELECT * FROM trx_tna_header WHERE id = ? AND company_id = ?`, [tnaId, companyId]);
+  if (!tna) return null;
+  const [facts] = await loadFacts(companyId, [Number(tna.sales_order_id)]);
+  if (!facts) return evaluateTnaHealth(tnaId, companyId);
+  const today = ymd(new Date())!;
+  const { stages } = computeOrder(facts, { today, money: false });
+  const activities = await query<any>(`SELECT * FROM trx_tna_activity WHERE tna_id = ?`, [tnaId]);
 
-  const tnaRes = await runner(`SELECT * FROM trx_tna_header WHERE id = ? AND company_id = ?`, [tnaId, companyId]);
-  if (!tnaRes || !tnaRes[0]) return;
-  const tna = tnaRes[0];
-  const soId = tna.sales_order_id;
-  const styleId = tna.style_id;
-
-  const activities = await runner(`SELECT * FROM trx_tna_activity WHERE tna_id = ?`, [tnaId]);
-  const actMap = new Map<string, any>();
-  for (const a of activities) actMap.set(a.activity_code, a);
-
-  // 1. Sales Order Confirmation (ACT_PO_REC)
-  const so = await runner(`SELECT approval_state, so_date FROM trx_sales_order WHERE id = ?`, [soId]);
-  if (so.length > 0 && so[0].approval_state === 'APPROVED' && actMap.has('ACT_PO_REC')) {
-    const act = actMap.get('ACT_PO_REC');
-    if (act.status !== 'COMPLETED') {
-      const d = so[0].so_date ? new Date(so[0].so_date).toISOString().slice(0, 10) : new Date().toISOString().slice(0, 10);
-      await exec(
-        `UPDATE trx_tna_activity
-            SET status = 'COMPLETED', actual_start_date = COALESCE(actual_start_date, ?),
-                actual_end_date = ?, source_event = 'SALES_ORDER_APPROVED', completed_at = NOW()
-          WHERE id = ?`,
-        [d, d, act.id]
-      );
+  for (const act of activities) {
+    if (act.status === 'COMPLETED' || act.status === 'CANCELLED') continue;
+    // the separate sample steps (proto, fit, PP …) and document booking cannot be told apart from records
+    const def = STAGES.find((d) => (d.codes as readonly string[]).includes(act.activity_code));
+    if (!def || def.key === 'SAMPLES' || act.activity_code === 'ACT_DOC_BOOK') continue;
+    const stage = stages.find((x) => x.key === def.key)!;
+    // only what the records show: a stage with no document of its own is left for the person to tick
+    if (stage.status === 'DONE' && stage.note !== 'Marked complete in Time & Action') {
+      const end = stage.actual_end ?? stage.actual_start ?? today;
+      await query(
+        `UPDATE trx_tna_activity SET status = 'COMPLETED', actual_start_date = COALESCE(actual_start_date, ?), actual_end_date = ?,
+                source_event = ?, completed_at = NOW() WHERE id = ?`,
+        [stage.actual_start ?? end, end, `ERP_${def.key}`, act.id]);
+      if (def.key === 'SHIPMENT') await query(`UPDATE trx_tna_header SET status = 'CLOSED' WHERE id = ?`, [tnaId]);
+    } else if (stage.status === 'IN_PROGRESS' && act.status === 'NOT_STARTED') {
+      await query(
+        `UPDATE trx_tna_activity SET status = 'IN_PROGRESS', actual_start_date = ?, source_event = ? WHERE id = ?`,
+        [stage.actual_start ?? today, `ERP_${def.key}`, act.id]);
     }
   }
-
-  // 2. Costing / Pre-Costing Approved (ACT_BOM_COST)
-  const costing = await runner(
-    `SELECT id, created_at, status FROM trx_costing WHERE style_id = ? AND company_id = ? ORDER BY version DESC LIMIT 1`,
-    [styleId, companyId]
-  );
-  if (costing.length > 0 && actMap.has('ACT_BOM_COST')) {
-    const act = actMap.get('ACT_BOM_COST');
-    if (act.status !== 'COMPLETED') {
-      const d = new Date(costing[0].created_at).toISOString().slice(0, 10);
-      await exec(
-        `UPDATE trx_tna_activity
-            SET status = 'COMPLETED', actual_start_date = COALESCE(actual_start_date, ?),
-                actual_end_date = ?, source_event = 'COSTING_APPROVED', completed_at = NOW()
-          WHERE id = ?`,
-        [d, d, act.id]
-      );
-    }
-  }
-
-  // 3. Fabric In-house (ACT_FAB_INHOUSE)
-  const fabGrn = await runner(
-    `SELECT id, grn_no, grn_date FROM trx_fabric_grn WHERE company_id = ? AND (style_id = ? OR remarks LIKE ?) LIMIT 1`,
-    [companyId, styleId, `%SO-${soId}%`]
-  );
-  if (fabGrn.length > 0 && actMap.has('ACT_FAB_INHOUSE')) {
-    const act = actMap.get('ACT_FAB_INHOUSE');
-    if (act.status !== 'COMPLETED') {
-      const d = fabGrn[0].grn_date ? new Date(fabGrn[0].grn_date).toISOString().slice(0, 10) : new Date().toISOString().slice(0, 10);
-      await exec(
-        `UPDATE trx_tna_activity
-            SET status = 'COMPLETED', actual_start_date = COALESCE(actual_start_date, ?),
-                actual_end_date = ?, source_event = 'FABRIC_GRN_POSTED', remarks = ?, completed_at = NOW()
-          WHERE id = ?`,
-        [d, d, `Auto-updated from Fabric GRN ${fabGrn[0].grn_no}`, act.id]
-      );
-    }
-  }
-
-  // 4. Cutting Production (ACT_CUTTING)
-  const cut = await runner(
-    `SELECT id, cut_date, total_pieces FROM trx_cutting WHERE company_id = ? AND style_id = ? LIMIT 1`,
-    [companyId, styleId]
-  );
-  if (cut.length > 0 && actMap.has('ACT_CUTTING')) {
-    const act = actMap.get('ACT_CUTTING');
-    const d = cut[0].cut_date ? new Date(cut[0].cut_date).toISOString().slice(0, 10) : new Date().toISOString().slice(0, 10);
-    if (act.status === 'NOT_STARTED') {
-      await exec(
-        `UPDATE trx_tna_activity
-            SET status = 'IN_PROGRESS', actual_start_date = ?, source_event = 'CUTTING_STARTED'
-          WHERE id = ?`,
-        [d, act.id]
-      );
-    }
-  }
-
-  // 5. Sewing Production (ACT_SEWING)
-  const sew = await runner(
-    `SELECT id, prod_date, output_qty FROM trx_stitching WHERE company_id = ? AND prod_order_id IN (SELECT id FROM trx_production_order WHERE so_id = ?) LIMIT 1`,
-    [companyId, soId]
-  );
-  if (sew.length > 0 && actMap.has('ACT_SEWING')) {
-    const act = actMap.get('ACT_SEWING');
-    const d = sew[0].prod_date ? new Date(sew[0].prod_date).toISOString().slice(0, 10) : new Date().toISOString().slice(0, 10);
-    if (act.status === 'NOT_STARTED') {
-      await exec(
-        `UPDATE trx_tna_activity
-            SET status = 'IN_PROGRESS', actual_start_date = ?, source_event = 'SEWING_STARTED'
-          WHERE id = ?`,
-        [d, act.id]
-      );
-    }
-  }
-
-  // 6. Finishing (ACT_FINISHING)
-  const fin = await runner(
-    `SELECT id, prod_date, passed_qty FROM trx_finishing WHERE company_id = ? AND prod_order_id IN (SELECT id FROM trx_production_order WHERE so_id = ?) LIMIT 1`,
-    [companyId, soId]
-  );
-  if (fin.length > 0 && actMap.has('ACT_FINISHING')) {
-    const act = actMap.get('ACT_FINISHING');
-    const d = fin[0].prod_date ? new Date(fin[0].prod_date).toISOString().slice(0, 10) : new Date().toISOString().slice(0, 10);
-    if (act.status === 'NOT_STARTED') {
-      await exec(
-        `UPDATE trx_tna_activity
-            SET status = 'IN_PROGRESS', actual_start_date = ?, source_event = 'FINISHING_STARTED'
-          WHERE id = ?`,
-        [d, act.id]
-      );
-    }
-  }
-
-  // 7. Packing (ACT_PACKING)
-  const pack = await runner(
-    `SELECT id, pack_date, total_pieces FROM trx_packing WHERE company_id = ? AND prod_order_id IN (SELECT id FROM trx_production_order WHERE so_id = ?) LIMIT 1`,
-    [companyId, soId]
-  );
-  if (pack.length > 0 && actMap.has('ACT_PACKING')) {
-    const act = actMap.get('ACT_PACKING');
-    const d = pack[0].pack_date ? new Date(pack[0].pack_date).toISOString().slice(0, 10) : new Date().toISOString().slice(0, 10);
-    if (act.status === 'NOT_STARTED') {
-      await exec(
-        `UPDATE trx_tna_activity
-            SET status = 'IN_PROGRESS', actual_start_date = ?, source_event = 'PACKING_STARTED'
-          WHERE id = ?`,
-        [d, act.id]
-      );
-    }
-  }
-
-  // 8. Shipment (ACT_SHIPMENT)
-  const ship = await runner(
-    `SELECT id, dispatch_no, dispatch_date FROM trx_dispatch WHERE company_id = ? AND (buyer_id = ? OR remarks LIKE ?) LIMIT 1`,
-    [companyId, tna.buyer_id, `%SO-${soId}%`]
-  );
-  if (ship.length > 0 && actMap.has('ACT_SHIPMENT')) {
-    const act = actMap.get('ACT_SHIPMENT');
-    const d = ship[0].dispatch_date ? new Date(ship[0].dispatch_date).toISOString().slice(0, 10) : new Date().toISOString().slice(0, 10);
-    await exec(
-      `UPDATE trx_tna_activity
-          SET status = 'COMPLETED', actual_start_date = COALESCE(actual_start_date, ?),
-              actual_end_date = ?, source_event = 'SHIPMENT_POSTED', completed_at = NOW()
-        WHERE id = ?`,
-      [d, d, act.id]
-    );
-    await exec(`UPDATE trx_tna_header SET status = 'CLOSED' WHERE id = ?`, [tnaId]);
-  }
-
-  // Recalculate health & status after sync
-  return evaluateTnaHealth(tnaId, companyId, tx);
+  return evaluateTnaHealth(tnaId, companyId);
 }

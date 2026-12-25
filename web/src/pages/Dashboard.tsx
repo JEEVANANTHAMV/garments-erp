@@ -8,6 +8,7 @@ import { useAuth } from '../lib/auth';
 import { fmtNumber, fmtCompact, fmtDate, humanize } from '../lib/format';
 import { LoadingBlock, ErrorState, StatusBadge } from '../components/ui';
 import { colors, chartColors, statusColors } from '../theme/designTokens.js';
+import DashboardTrackerPanel from './tracking/DashboardTrackerPanel';
 import { aggregateOutput, aggregateStock, businessDate, monthRange, samePeriodLastMonth, trendPct, type OutputRow, type StockRow } from './dashboard/model';
 
 interface Summary {
@@ -135,6 +136,7 @@ export default function Dashboard() {
           </div>
         </div>
       </div>
+      <DashboardTrackerPanel />
       {summary.isLoading ? <div className="card"><LoadingBlock rows={6} /></div> : summary.error ? <div className="card"><ErrorState error={summary.error} onRetry={() => void summary.refetch()} /></div> : data && <>
         <div className="dashboard-grid dashboard-kpis">
           <Kpi icon={ClipboardList} color={chartColors.cutting} label="Total Orders" value={fmtNumber(data.orders.total_orders)} caption="All sales orders" trend={trend(ordersNow.data, ordersPrev.data)} />
@@ -219,7 +221,7 @@ export default function Dashboard() {
           <summary className="cursor-pointer px-4 py-3 text-sm font-semibold text-ink-heading">More operational insights</summary>
           <div className="dashboard-grid p-3 md:grid-cols-2 xl:grid-cols-3">
             <Panel title="Upcoming Shipments" to={can('SALES_ORDER.VIEW') ? '/sales/orders' : undefined}>
-              {data.upcomingShipments.length ? <Table headers={['Order', 'Buyer', 'Ship Date', 'Qty']} numeric={[3]}>{data.upcomingShipments.map((s) => <tr key={s.id}><td className="td">{s.so_no}</td><td className="td">{s.buyer_name}</td><td className="td">{fmtDate(s.ship_date)}</td><td className="td text-right">{fmtNumber(s.order_qty)}</td></tr>)}</Table> : <Empty />}
+              {data.upcomingShipments.length ? <Table headers={['Order', 'Buyer', 'Ship Date', 'Qty']} numeric={[3]}>{data.upcomingShipments.map((s) => <tr key={s.id}><td className="td">{can('SALES_ORDER.VIEW') ? <Link className="text-brand-700 hover:underline" to={`/order-tracker/${s.id}`}>{s.so_no}</Link> : s.so_no}</td><td className="td">{s.buyer_name}</td><td className="td">{fmtDate(s.ship_date)}</td><td className="td text-right">{fmtNumber(s.order_qty)}</td></tr>)}</Table> : <Empty />}
             </Panel>
             <Panel title="Top Buyers by Order Value">
               {data.topBuyers.length ? <Table headers={['Buyer', 'Orders', 'Qty', 'Value']} numeric={[1, 2, 3]}>{data.topBuyers.map((b) => <tr key={b.id}><td className="td">{b.buyer_name}</td><td className="td text-right">{fmtNumber(b.orders)}</td><td className="td text-right">{fmtNumber(b.qty)}</td><td className="td text-right">{fmtNumber(b.value)}</td></tr>)}</Table> : <Empty />}

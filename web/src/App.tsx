@@ -37,6 +37,8 @@ import SalesOrderDetail from './pages/sales/SalesOrderDetail';
 import ProductionCostDetailPage from './pages/production/ProductionCostDetail';
 
 /* Time & Action */
+import OrderTrackerPage from './pages/tracking/OrderTrackerPage';
+import OrderTrackDetailPage from './pages/tracking/OrderTrackDetailPage';
 import TnaListPage from './pages/tna/TnaListPage';
 import TnaDetailPage from './pages/tna/TnaDetailPage';
 import TnaDashboardPage from './pages/tna/TnaDashboardPage';
@@ -231,6 +233,9 @@ export default function App() {
               {/* Protected — wrapped in the app shell */}
               <Route element={<RequireAuth><AppLayout /></RequireAuth>}>
                 <Route index element={<Dashboard />} />
+                {/* Order Tracker (MIS): opened from the dashboard only, deliberately not in the menu */}
+                <Route path="order-tracker" element={<OrderTrackerPage />} />
+                <Route path="order-tracker/:id" element={<OrderTrackDetailPage />} />
 
                 {/* Masters */}
                 <Route path="masters">
