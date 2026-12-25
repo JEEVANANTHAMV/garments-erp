@@ -5,7 +5,8 @@ import { ToastProvider } from './hooks/useToast';
 import { SelectSearch } from './components/SelectSearch';
 import AppLayout from './layouts/AppLayout';
 import Login from './pages/Login';
-import Dashboard from './pages/Dashboard';
+import Home from './pages/Home';
+import WorkDashboard from './pages/work/WorkDashboard';
 
 /* Masters */
 import {
@@ -232,7 +233,8 @@ export default function App() {
 
               {/* Protected — wrapped in the app shell */}
               <Route element={<RequireAuth><AppLayout /></RequireAuth>}>
-                <Route index element={<Dashboard />} />
+                <Route index element={<Home />} />
+                <Route path="work" element={<WorkDashboard />} />
                 {/* Order Tracker (MIS): opened from the dashboard only, deliberately not in the menu */}
                 <Route path="order-tracker" element={<OrderTrackerPage />} />
                 <Route path="order-tracker/:id" element={<OrderTrackDetailPage />} />

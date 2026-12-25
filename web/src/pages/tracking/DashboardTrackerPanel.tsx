@@ -30,7 +30,10 @@ export default function DashboardTrackerPanel() {
             <p className="text-caption text-ink-secondary">Every order, step by step: where it is, what is late and why</p>
           </div>
         </div>
-        <Link to="/order-tracker" className="btn-primary">Open Order Tracker <ArrowRight size={15} /></Link>
+        <div className="flex flex-wrap gap-2">
+          <Link to="/work" className="btn-secondary">Department work</Link>
+          <Link to="/order-tracker" className="btn-primary">Open Order Tracker <ArrowRight size={15} /></Link>
+        </div>
       </div>
       {q.isLoading ? <LoadingBlock rows={3} /> : q.error ? <ErrorState error={q.error} onRetry={() => void q.refetch()} /> : <>
         <div className="flex flex-wrap gap-2 px-4 py-3">
