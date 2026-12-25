@@ -353,10 +353,12 @@ export function computeOrder(f: OrderFacts, opts: { today: string; money: boolea
   const total = sum(applies, (s) => weight(s.key)) || 1;
   const progress = Math.round(sum(applies, (s) => weight(s.key) * s.pct) / total);
 
-  // Where the order is now: the furthest step being worked on; otherwise the next one not yet started
-  const inProgress = stages.filter((s) => s.status === 'IN_PROGRESS' && !['ORDER', 'SAMPLES', 'COSTING', 'BOM', 'INCENTIVE'].includes(s.key));
-  const lastDone = stages.map((s) => s.status === 'DONE' && s.key !== 'INCENTIVE').lastIndexOf(true);
-  const current = inProgress.at(-1) ?? (!by('ORDER').docs.length || !approved ? by('ORDER') : stages.slice(lastDone + 1).find((s) => s.status === 'PENDING')) ?? null;
+  // Where the order is now follows the goods: the furthest step being worked on, otherwise the next one not yet started.
+  // Money steps only take over once the goods have left (an advance receipt does not move an order to "Payment").
+  const goods = stages.filter((s) => !['SAMPLES', 'COSTING', 'INCENTIVE'].includes(s.key) && (shipmentDone || s.phase !== 'Finance'));
+  const working = goods.filter((s) => s.status === 'IN_PROGRESS' && !['ORDER', 'BOM'].includes(s.key));
+  const lastDone = goods.map((s) => s.status === 'DONE').lastIndexOf(true);
+  const current = !approved && !working.length ? by('ORDER') : working.at(-1) ?? goods.slice(lastDone + 1).find((s) => s.status === 'PENDING') ?? null;
 
   // Last thing that happened
   const dates = [
@@ -374,7 +376,17 @@ export function computeOrder(f: OrderFacts, opts: { today: string; money: boolea
     if (!shipDate) alert('HIGH', 'ORDER', 'No ship date on the order, so delay cannot be judged');
     else if (daysLeft! < 0 && !shipmentDone) alert('HIGH', 'SHIPMENT', `Ship date passed ${-daysLeft!} day(s) ago; ${fmt(Math.max(orderPcs - shipped, 0))} pcs not dispatched`);
     for (const s of stages) if (s.overdue_days > 0) alert(s.overdue_days > 3 ? 'HIGH' : 'MEDIUM', s.key, `${s.label} is ${s.overdue_days} day(s) past its date`);
-    for (const d of dcs) if (d.pending > 0 && d.expected_return && ymd(d.expected_return)! < today) alert('HIGH', d.kind ?? 'SEWING', `${d.challan_no}: ${d.party_name ?? 'in-house unit'} still holds ${fmt(d.pending)} pcs, due back ${dayDiff(ymd(d.expected_return)!, today)} day(s) ago`);
+    // one line per contractor and step, however many DCs they are late on
+    const lateDcs = new Map<string, any[]>();
+    for (const d of dcs) if (d.pending > 0 && d.expected_return && ymd(d.expected_return)! < today) {
+      const key = `${d.kind ?? 'SEWING'}|${d.party_name ?? 'In-house unit'}`;
+      lateDcs.set(key, [...(lateDcs.get(key) ?? []), d]);
+    }
+    for (const [key, list] of lateDcs) {
+      const [kind, party] = key.split('|');
+      const oldest = Math.max(...list.map((d) => dayDiff(ymd(d.expected_return)!, today)));
+      alert('HIGH', kind as StageKey, `${party} still holds ${fmt(sum(list, (d) => d.pending))} pcs past the return date on ${list.length === 1 ? list[0].challan_no : `${list.length} DCs`} (${oldest} day(s) over)`);
+    }
     if (!approved && workStarted) alert('MEDIUM', 'ORDER', `Work has started but the order is still ${text(so.approval_state) || 'a draft'}`);
     if (boms.length && !bomOk.length && by('CUTTING').status !== 'PENDING') alert('MEDIUM', 'BOM', 'Production has started on a BOM that is not approved');
     if (f.cuttingPlans.length && f.cuttingPlans.every((p) => FINISHED.test(p.status)) && cutQty < orderUnits) alert('HIGH', 'CUTTING', `Cutting is closed ${fmt(orderUnits - cutQty)} ${U} short of the order`);

@@ -31,7 +31,7 @@ export default function OrderTrackDetailPage() {
   const d = q.data;
   const o = d.summary;
   const current = d.stages.find((s) => s.key === o.current?.key);
-  const alsoRunning = d.stages.filter((s) => s.status === 'IN_PROGRESS' && s.key !== o.current?.key && !['ORDER', 'SAMPLES'].includes(s.key));
+  const alsoRunning = d.stages.filter((s) => s.status === 'IN_PROGRESS' && s.key !== o.current?.key && s.phase !== 'Finance' && !['ORDER', 'SAMPLES'].includes(s.key));
   const serious = d.alerts.filter((a) => a.severity !== 'INFO');
 
   return (
@@ -41,7 +41,7 @@ export default function OrderTrackDetailPage() {
         <span className={clsx('absolute inset-y-0 left-0 w-1.5', HEALTH[o.health].bar)} aria-hidden="true" />
         <div className="flex flex-wrap items-start gap-4">
           <Ring value={o.progress} label="Order progress" />
-          <div className="min-w-0 flex-1">
+          <div className="order-last w-full min-w-0 sm:order-none sm:w-auto sm:flex-1">
             <div className="flex flex-wrap items-center gap-2">
               <h1 className="text-page font-semibold text-ink-heading">{o.job_no}</h1>
               <HealthBadge health={o.health} />
@@ -57,7 +57,7 @@ export default function OrderTrackDetailPage() {
               <Fact label={o.value != null ? 'Order value' : 'Last activity'}>{o.value != null ? fmtMoney(o.value, o.currency ?? '') : fmtDate(o.last_activity)}</Fact>
             </dl>
           </div>
-          <Button variant="secondary" onClick={() => void q.refetch()} loading={q.isFetching}><RefreshCw size={15} /> Refresh</Button>
+          <Button variant="secondary" className="ml-auto sm:ml-0" onClick={() => void q.refetch()} loading={q.isFetching}><RefreshCw size={15} /> Refresh</Button>
         </div>
         <StageStrip steps={o.strip} className="mt-4" />
       </header>

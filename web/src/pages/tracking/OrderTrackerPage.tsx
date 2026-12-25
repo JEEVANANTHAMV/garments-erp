@@ -96,7 +96,7 @@ export default function OrderTrackerPage() {
           <Button variant="secondary" onClick={() => downloadCsv(rows)} disabled={!rows.length}><Download size={15} /> Export CSV</Button>
         </>} />
       {q.isLoading ? <div className="card"><LoadingBlock rows={8} /></div> : q.error ? <div className="card"><ErrorState error={q.error} onRetry={() => void q.refetch()} /></div> : <>
-        <div className="grid grid-cols-2 gap-3 md:grid-cols-4 2xl:grid-cols-7">
+        <div className="grid grid-cols-2 gap-3 md:grid-cols-4 xl:grid-cols-7">
           {tiles.map((t) => (
             <button key={t.key} type="button" aria-pressed={view === t.key} onClick={() => set({ view: t.key === 'open' ? '' : t.key, stage: '' })}
               className={clsx('card relative overflow-hidden p-3 pl-4 text-left hover:shadow-card-hover', view === t.key && 'ring-2 ring-brand-600')}>
