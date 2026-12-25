@@ -231,19 +231,22 @@ export async function loadFacts(cid: number, soIds: number[] | null, detail = fa
 async function loadStyleRecords(cid: number, ids: number[], out: Map<number, OrderFacts>) {
   const liveAlloc = `FROM trx_sample_alloc_line al JOIN trx_sample_alloc_batch ab ON ab.id = al.batch_id
     WHERE ab.sample_id = s.id AND al.reversed_at IS NULL AND ab.status NOT IN ('DRAFT','REJECTED','CANCELLED','REVERSED')`;
+  // how many live orders each style (and style + buyer) has, counted once rather than per record
+  const uses = await query<any>(`SELECT l.style_id, so.buyer_id, so.id so_id FROM trx_sales_order so JOIN trx_sales_order_line l ON l.so_id = so.id
+     WHERE so.company_id = ? AND so.is_deleted = 0 AND so.approval_state <> 'CANCELLED' GROUP BY l.style_id, so.buyer_id, so.id`, [cid]);
+  const ordersOf = new Map<string, Set<number>>();
+  for (const u of uses) {
+    for (const key of [`${u.style_id}`, `${u.style_id}|${u.buyer_id}`]) (ordersOf.get(key) ?? ordersOf.set(key, new Set()).get(key)!).add(Number(u.so_id));
+  }
+  const only = (key: string) => (ordersOf.get(key)?.size ?? 0) <= 1;
+
   const [costings, samples] = await Promise.all([
-    query<any>(`SELECT DISTINCT l.so_id, c.id, c.costing_no, c.version, c.costing_date, c.approved_at, c.created_at, u.full_name by_name,
-        (SELECT COUNT(DISTINCT l2.so_id) FROM trx_sales_order_line l2 JOIN trx_sales_order s2 ON s2.id = l2.so_id
-          WHERE l2.style_id = c.style_id AND s2.company_id = c.company_id AND s2.is_deleted = 0 AND s2.approval_state <> 'CANCELLED') <= 1 AS linked
+    query<any>(`SELECT DISTINCT l.so_id, c.style_id, c.id, c.costing_no, c.version, c.costing_date, c.approved_at, c.created_at, u.full_name by_name
       FROM trx_sales_order_line l JOIN trx_costing c ON c.style_id = l.style_id AND c.company_id = ? AND c.is_deleted = 0
       LEFT JOIN mst_user u ON u.id = c.created_by WHERE l.so_id IN (?)`, [cid, ids]),
-    query<any>(`SELECT DISTINCT so.id so_id, s.id, s.sample_no, s.sample_type, s.request_date, s.target_date, s.submit_date, s.completed_date,
-        s.status, s.approval_status, s.created_at, u.full_name by_name,
-        (EXISTS (SELECT 1 ${liveAlloc} AND al.so_id = so.id) OR (
-           NOT EXISTS (SELECT 1 ${liveAlloc})
-           AND (SELECT COUNT(DISTINCT l2.so_id) FROM trx_sales_order_line l2 JOIN trx_sales_order s2 ON s2.id = l2.so_id
-                 WHERE l2.style_id = s.style_id AND s2.company_id = so.company_id AND s2.buyer_id = so.buyer_id
-                   AND s2.is_deleted = 0 AND s2.approval_state <> 'CANCELLED') <= 1)) AS linked
+    query<any>(`SELECT DISTINCT so.id so_id, so.buyer_id order_buyer_id, s.style_id, s.id, s.sample_no, s.sample_type, s.request_date, s.target_date, s.submit_date,
+        s.completed_date, s.status, s.approval_status, s.created_at, u.full_name by_name,
+        EXISTS (SELECT 1 ${liveAlloc} AND al.so_id = so.id) AS allocated_here, EXISTS (SELECT 1 ${liveAlloc}) AS allocated
       FROM trx_sales_order so
       JOIN trx_sample s ON s.company_id = so.company_id AND s.is_deleted = 0
         AND ((s.style_id IN (SELECT style_id FROM trx_sales_order_line WHERE so_id = so.id) AND (s.buyer_id IS NULL OR s.buyer_id = so.buyer_id))
@@ -252,6 +255,8 @@ async function loadStyleRecords(cid: number, ids: number[], out: Map<number, Ord
       LEFT JOIN mst_user u ON u.id = s.created_by
       WHERE so.id IN (?) AND so.company_id = ? AND COALESCE(s.status,'') <> 'CANCELLED'`, [ids, cid]),
   ]);
+  for (const r of costings) r.linked = only(`${r.style_id}`);
+  for (const r of samples) r.linked = Number(r.allocated_here) === 1 || (!Number(r.allocated) && only(`${r.style_id}|${r.order_buyer_id}`));
   for (const r of costings) out.get(Number(r.so_id))?.costings.push(r);
   for (const r of samples) out.get(Number(r.so_id))?.samples.push(r);
 }

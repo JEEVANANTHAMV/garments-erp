@@ -40,7 +40,8 @@ export default function OrderTrackerPage() {
   const view = params.get('view') ?? 'open';
   const stage = params.get('stage') ?? '';
   const buyer = params.get('buyer') ?? '';
-  const search = params.get('q') ?? '';
+  // typed text is kept here: reading it back from the address bar lags a keystroke behind and drops letters
+  const [search, setSearch] = useState(params.get('q') ?? '');
   const person = params.get('person') ?? '';
   const sort = SORTS[params.get('sort') ?? ''] ? params.get('sort')! : 'urgent';
   const set = (patch: Record<string, string>) => {
@@ -125,7 +126,7 @@ export default function OrderTrackerPage() {
         </section>}
 
         <div className="mt-3 flex flex-wrap items-center gap-2">
-          <SearchInput className="w-full sm:w-72" value={search} onChange={(v) => set({ q: v })} placeholder="I/O, order, buyer PO, style or person…" />
+          <SearchInput className="w-full sm:w-72" value={search} onChange={(v) => { setSearch(v); set({ q: v }); }} placeholder="I/O, order, buyer PO, style or person…" />
           <Select aria-label="Buyer" className="w-52" value={buyer} onChange={(e) => set({ buyer: e.target.value })}>
             <option value="">All buyers</option>{buyers.map((b) => <option key={b} value={b}>{b}</option>)}
           </Select>

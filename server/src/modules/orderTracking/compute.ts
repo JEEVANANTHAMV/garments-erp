@@ -119,7 +119,7 @@ export function computeOrder(f: OrderFacts, opts: { today: string; money: boolea
   const approved = ['APPROVED', 'CLOSED'].includes(so.approval_state);
   A.ORDER = acc({
     started: true, complete: approved, starts: [so.so_date], ends: [so.so_date],
-    done: orderUnits, target: orderUnits, unit: U, note: approved ? null : `Order is ${text(so.approval_state) || 'a draft'}`,
+    done: approved ? orderUnits : null, target: approved ? orderUnits : null, unit: U, note: approved ? null : `Order is ${text(so.approval_state) || 'a draft'}`,
     docs: [{ type: 'Sales order', no: so.so_no, date: so.so_date, status: so.approval_state, qty: orderPcs, unit: 'pcs', party: so.buyer_name, link: `/sales/orders/${so.id}` },
       ...f.amendments.map((a) => ({ type: 'Amendment', no: a.amendment_no, date: ymd(a.amendment_date), status: a.status, qty: n(a.total_qty), unit: 'pcs', party: a.reason }))],
   });
