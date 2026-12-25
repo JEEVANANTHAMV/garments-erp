@@ -4,6 +4,7 @@
  */
 import { bundleAvail } from '../production/bundleLedger.js';
 import { jobNo, type OrderFacts } from './facts.js';
+import { changeLog, people } from './people.js';
 
 export type StageStatus = 'DONE' | 'IN_PROGRESS' | 'PENDING' | 'NOT_REQUIRED' | 'NOT_RECORDED';
 export type Health = 'CANCELLED' | 'CLOSED' | 'SHIPPED' | 'LATE' | 'DELAYED' | 'AT_RISK' | 'DRAFT' | 'NO_DATE' | 'ON_TRACK';
@@ -123,18 +124,22 @@ export function computeOrder(f: OrderFacts, opts: { today: string; money: boolea
       ...f.amendments.map((a) => ({ type: 'Amendment', no: a.amendment_no, date: ymd(a.amendment_date), status: a.status, qty: n(a.total_qty), unit: 'pcs', party: a.reason }))],
   });
   const sampleDone = (s: any) => /APPROV|COMPLET|CLOSE/i.test(`${s.approval_status ?? ''} ${s.status ?? ''}`) && !/PENDING|REJECT/i.test(String(s.approval_status ?? ''));
+  const samples = f.samples.filter((x) => Number(x.linked));
+  const otherNote = 'Same style, not linked to this order';
   A.SAMPLES = acc({
-    started: f.samples.length > 0, complete: f.samples.length > 0 && f.samples.every(sampleDone), unit: 'samples',
-    done: f.samples.filter(sampleDone).length, target: f.samples.length || null,
-    starts: f.samples.map((s) => ymd(s.request_date)), ends: f.samples.map((s) => ymd(s.completed_date ?? s.submit_date)),
-    dues: f.samples.filter((s) => !sampleDone(s)).map((s) => ymd(s.target_date)),
-    docs: f.samples.map((s) => ({ type: text(s.sample_type) || 'Sample', no: s.sample_no, date: ymd(s.request_date), due: ymd(s.target_date), status: s.approval_status || s.status, link: `/sales/samples/${s.id}` })),
+    started: samples.length > 0, complete: samples.length > 0 && samples.every(sampleDone), unit: 'samples',
+    done: samples.filter(sampleDone).length, target: samples.length || null,
+    starts: samples.map((s) => ymd(s.request_date)), ends: samples.map((s) => ymd(s.completed_date ?? s.submit_date)),
+    dues: samples.filter((s) => !sampleDone(s)).map((s) => ymd(s.target_date)),
+    note: f.samples.length && !samples.length ? 'Samples exist for this style, but none is linked to this order' : null,
+    docs: f.samples.map((s) => ({ type: text(s.sample_type) || 'Sample', no: s.sample_no, date: ymd(s.request_date), due: ymd(s.target_date), status: s.approval_status || s.status, party: Number(s.linked) ? null : otherNote, link: `/sales/samples/${s.id}` })),
   });
-  const costApproved = f.costings.filter((c) => c.approved_at);
+  const costings = f.costings.filter((c) => Number(c.linked));
+  const costApproved = costings.filter((c) => c.approved_at);
   A.COSTING = acc({
-    started: f.costings.length > 0, complete: costApproved.length > 0, starts: f.costings.map((c) => ymd(c.costing_date ?? c.created_at)), ends: costApproved.map((c) => ymd(c.approved_at)),
-    note: f.costings.length && !costApproved.length ? 'Costing is not approved yet' : null,
-    docs: f.costings.map((c) => ({ type: 'Costing', no: `${c.costing_no} v${c.version}`, date: ymd(c.costing_date ?? c.created_at), status: c.approved_at ? 'APPROVED' : 'NOT APPROVED' })),
+    started: costings.length > 0, complete: costApproved.length > 0, starts: costings.map((c) => ymd(c.costing_date ?? c.created_at)), ends: costApproved.map((c) => ymd(c.approved_at)),
+    note: costings.length && !costApproved.length ? 'Costing is not approved yet' : f.costings.length && !costings.length ? 'Costing is kept by style; this style has other orders too' : null,
+    docs: f.costings.map((c) => ({ type: 'Costing', no: `${c.costing_no} v${c.version}`, date: ymd(c.costing_date ?? c.created_at), status: c.approved_at ? 'APPROVED' : 'NOT APPROVED', party: Number(c.linked) ? null : otherNote })),
   });
   const own = f.boms.filter((b) => b.bom_so_id);
   const boms = own.length ? own : f.boms;
@@ -179,21 +184,33 @@ export function computeOrder(f: OrderFacts, opts: { today: string; money: boolea
     dues: f.trimPos.filter((p) => n(p.items_done) < n(p.items)).map((p) => ymd(p.delivery_date)),
     docs: f.trimGrns.map((g) => ({ type: 'Trim receipt', no: g.grn_no, date: ymd(g.grn_date), status: g.status, qty: n(g.items), unit: 'items', party: g.party_name })),
   });
-  const process = (rows: any[], map: (r: any) => Doc, doneKg: number, targetKg: number, open = (r: any) => !FINISHED.test(r.status)): Acc => acc({
-    started: rows.length > 0, complete: rows.length > 0 && rows.every((r) => !open(r)),
-    done: rows.length ? round(doneKg) : null, target: rows.length ? round(targetKg) || null : null, unit: 'kg',
-    docs: rows.map(map), starts: rows.map((r) => map(r).date), ends: rows.filter((r) => !open(r)).map((r) => map(r).date), dues: rows.filter(open).map((r) => map(r).due ?? null),
-  });
+  const process = (all: any[], map: (r: any) => Doc, doneKg: (rows: any[]) => number, targetKg: (r: any) => unknown, open = (r: any) => !FINISHED.test(r.status)): Acc => {
+    const rows = all.filter((r) => r.status !== 'DRAFT');
+    return acc({
+      started: rows.length > 0, complete: rows.length > 0 && rows.every((r) => !open(r)),
+      done: rows.length ? round(doneKg(rows)) : null, target: rows.length ? round(sum(rows, targetKg)) || null : null, unit: 'kg',
+      note: all.length && !rows.length ? 'Still a draft' : null,
+      docs: all.map(map), starts: rows.map((r) => map(r).date), ends: rows.filter((r) => !open(r)).map((r) => map(r).date), dues: rows.filter(open).map((r) => map(r).due ?? null),
+    });
+  };
   A.YARN_PROCESS = process(f.yarnProc,
     (r) => ({ type: `Yarn ${text(r.process_code)}`, no: r.ypo_no, date: ymd(r.ypo_date), due: ymd(r.expected_return_date), status: r.status, qty: round(n(r.sent_kg)), unit: 'kg', party: r.party_name }),
-    sum(f.yarnProc, (r) => r.good_kg), sum(f.yarnProc, (r) => r.sent_kg));
-  const knitDone = sum(f.knitRolls, (r) => r.kg) || sum(f.knitting.filter((k) => FINISHED.test(k.status)), (k) => k.required_qty_kg);
+    (rows) => sum(rows, (r) => r.good_kg), (r) => r.sent_kg);
+  // knitted fabric received against a program: inward receipts, or rolls on the older screen
+  const knitReceipts = (k: any) => f.knitReceipts.filter((r) => Number(r.program_id) === Number(k.id));
+  const knitKg = (k: any) => {
+    const kg = Math.max(sum(knitReceipts(k), (r) => r.kg), sum(f.knitRolls.filter((r) => Number(r.program_id) === Number(k.id)), (r) => r.kg));
+    // a program posted to stock with no receipt on record (older data) counts in full
+    return kg || (FINISHED.test(k.status) ? n(k.required_qty_kg) : 0);
+  };
+  // a part receipt also posts stock, so the status alone does not say a program is finished
+  const knitOpen = (k: any) => !(/^(COMPLETED|CLOSED|SHORT_CLOSED)$/i.test(k.status) || knitReceipts(k).some((r) => r.receipt_type === 'FINAL') || knitKg(k) >= n(k.required_qty_kg) * 0.98);
   A.KNITTING = process(f.knitting,
     (r) => ({ type: 'Knitting program', no: r.program_no, date: ymd(r.program_date), due: ymd(r.required_date), status: r.status, qty: round(n(r.required_qty_kg)), unit: 'kg', party: r.party_name }),
-    knitDone, sum(f.knitting, (r) => r.required_qty_kg));
+    (rows) => sum(rows, knitKg), (r) => r.required_qty_kg, knitOpen);
   A.FABRIC_PROCESS = process(f.fabricProc,
     (r) => ({ type: text(r.sub_process) || 'Fabric process', no: r.fpo_no, date: ymd(r.fpo_date), due: ymd(r.expected_return_date), status: r.status, qty: round(n(r.input_weight_kg)), unit: 'kg', party: r.party_name }),
-    sum(f.fabricProc, (r) => r.output_weight_kg), sum(f.fabricProc, (r) => r.input_weight_kg));
+    (rows) => sum(rows, (r) => r.output_weight_kg), (r) => r.input_weight_kg);
 
   // ── Production ──
   const dcs = f.dcs.map((d) => ({ ...d, kind: dcKind(d), pending: dcPending(d) }));
@@ -274,11 +291,13 @@ export function computeOrder(f: OrderFacts, opts: { today: string; money: boolea
   const finals = f.invoices.filter((i) => i.doc_status === 'FINAL');
   const currency = f.invoices[0]?.currency_code ?? so.currency_code ?? '';
   const invUnit = f.invoices[0]?.uqc === 'SET' ? 'sets' : 'pcs';
-  const invTarget = invUnit === 'sets' ? orderUnits : orderPcs;
+  // the invoice may count sets while dispatch counts pieces
+  const perInvUnit = invUnit === 'sets' && orderUnits > 0 ? orderPcs / orderUnits : 1;
+  const invTarget = shipped ? Math.round(shipped / perInvUnit) : invUnit === 'sets' ? orderUnits : orderPcs;
   const invQty = sum(finals, (i) => i.qty);
   A.INVOICE = acc({
-    started: f.invoices.length > 0, complete: finals.length > 0 && invQty >= (shipped || invTarget) * 0.999,
-    done: f.invoices.length ? invQty : null, target: f.invoices.length ? (invUnit === 'pcs' && shipped ? shipped : invTarget) : null, unit: invUnit,
+    started: f.invoices.length > 0, complete: finals.length > 0 && invQty >= invTarget * 0.999,
+    done: f.invoices.length ? invQty : null, target: f.invoices.length ? invTarget : null, unit: invUnit,
     note: f.invoices.length && !finals.length ? 'Invoice is still a draft' : null,
     starts: f.invoices.map((i) => ymd(i.invoice_date)), ends: finals.map((i) => ymd(i.finalized_at ?? i.invoice_date)),
     docs: f.invoices.map((i) => ({ type: 'Commercial invoice', no: i.invoice_no, date: ymd(i.invoice_date), status: i.doc_status, qty: money ? round(n(i.amount)) : null, unit: money ? i.currency_code : '', link: `/export/invoices/${i.id}` })),
@@ -298,13 +317,13 @@ export function computeOrder(f: OrderFacts, opts: { today: string; money: boolea
     dues: f.shippingBills.map((s) => ymd(s.brc_due_date)),
     docs: money ? f.receipts.map((r) => ({ type: 'Bank receipt', no: r.receipt_no, date: ymd(r.receipt_date), qty: round(n(r.allocated_fc) * n(r.share)), unit: currency })) : [],
   });
-  const claimed = sum(f.incentives, (i) => i.claim_amount);
-  const got = sum(f.incentives, (i) => i.received_amount);
+  const claimed = sum(f.incentives, (i) => n(i.claim_amount) * n(i.share));
+  const got = sum(f.incentives, (i) => n(i.received_amount) * n(i.share));
   A.INCENTIVE = acc({
     started: f.incentives.length > 0, complete: claimed > 0 && got >= claimed * 0.995,
     done: money && claimed ? round(got) : null, target: money && claimed ? round(claimed) : null, unit: money ? 'INR' : '',
     starts: f.incentives.map((i) => ymd(i.claim_date)), ends: f.incentives.map((i) => ymd(i.credit_date)),
-    docs: money ? f.incentives.map((i) => ({ type: 'Export benefit', no: i.incentive_type, date: ymd(i.claim_date ?? i.created_at), status: i.status, qty: n(i.claim_amount), unit: 'INR', link: '/export/incentives' })) : [],
+    docs: money ? f.incentives.map((i) => ({ type: 'Export benefit', no: i.incentive_type, date: ymd(i.claim_date ?? i.created_at), status: i.status, qty: round(n(i.claim_amount) * n(i.share)), unit: 'INR', link: '/export/incentives' })) : [],
   });
 
   // ── Planned dates (T&A): one row per activity code, a completed copy wins over an open duplicate ──
@@ -423,6 +442,70 @@ export function computeOrder(f: OrderFacts, opts: { today: string; money: boolea
     last_activity, idle_days, alert_count: alerts.filter((a) => a.severity !== 'INFO').length, top_alert: alerts[0]?.text ?? null,
     scheduled: !!f.tna,
   };
+
+  // ── History: everything that happened, newest first ──
+  const events: { date: string; at: string; stage: StageKey; title: string; detail: string | null; by: string | null }[] = [];
+  const ev = (date: unknown, stage: StageKey, title: string, detail: string | null = null, byName: string | null = null) => {
+    const d = ymd(date);
+    if (d) events.push({ date: d, at: typeof date === 'string' ? d : new Date(date as Date).toISOString(), stage, title, detail, by: byName });
+  };
+  const qtyText = (q: unknown, unit: string) => `${fmt(n(q))} ${unit}`;
+  ev(so.created_at, 'ORDER', `Order ${so.so_no} entered`, `${so.buyer_name ?? ''} · ${qtyText(orderPcs, 'pcs')}`, so.created_by_name);
+  const approvals = f.changes.filter((a) => a.table_name === 'trx_sales_order' && a.new_values?.approval_state && a.new_values.approval_state !== a.old_values?.approval_state);
+  for (const a of approvals) ev(a.changed_at, 'ORDER', `Order ${text(a.new_values.approval_state)}`, null, a.by_name);
+  for (const c of f.cads) ev(c.created_at, 'CUTTING', `CAD ${c.req_no} ${c.cad_version ?? ''} written`, `now ${text(c.status)}`, c.by_name);
+  for (const m of f.markers) ev(m.uploaded_at, 'CUTTING', `Marker ${m.marker_ref ?? ''} uploaded`, m.file_name, m.by_name);
+  for (const m of f.colourMaps) {
+    const what = `${m.buyer_colour_name}${m.internal_colour ? ` → ${m.internal_colour}` : ''}`;
+    ev(m.created_at, 'SAMPLES', `Colour mapping made: ${what}`, m.placement, m.by_name);
+    if (m.approved_at) ev(m.approved_at, 'SAMPLES', `Colour mapping approved: ${what}`, m.placement, m.approved_by_name);
+  }
+  for (const x of f.colourFixes) ev(x.requested_at, 'CUTTING', `Roll ${x.roll_no} colour: ${x.old_color_name} → ${x.new_color_name}`, x.reason, x.by_name);
+  for (const a of f.amendments) ev(a.created_at, 'ORDER', `Amendment ${a.amendment_no} (${text(a.amendment_type)})`, a.reason, a.by_name);
+  for (const x of samples) ev(x.created_at, 'SAMPLES', `Sample ${x.sample_no} requested`, text(x.sample_type), x.by_name);
+  for (const c of costings) ev(c.created_at, 'COSTING', `Costing ${c.costing_no} v${c.version} prepared`, null, c.by_name);
+  for (const b of boms) { ev(b.created_at, 'BOM', `BOM ${b.bom_no} created`, null, b.by_name); if (b.approved_at) ev(b.approved_at, 'BOM', `BOM ${b.bom_no} approved`, null, b.approved_by_name); }
+  for (const m of f.mrp) ev(m.created_at, 'MRP', `Material planning run ${m.mrp_no}`, null, m.by_name);
+  for (const p of f.pos) ev(p.created_at, 'MATERIAL_PO', `Purchase order ${p.po_no} raised`, `${p.party_name ?? ''} · ${qtyText(p.qty, 'kg')}`, p.by_name);
+  for (const g of f.grns) ev(g.created_at, 'MATERIAL_GRN', `Goods receipt ${g.grn_no}`, `${g.party_name ?? ''} · ${qtyText(g.qty, 'kg')}${n(g.rejected) ? `, ${qtyText(g.rejected, 'kg')} rejected` : ''}`, g.by_name);
+  for (const p of f.trimPos) ev(p.created_at, 'TRIM_PO', `Trim PO ${p.po_no} raised`, `${p.party_name ?? ''} · ${p.items} item(s)`, p.by_name);
+  for (const g of f.trimGrns) ev(g.created_at, 'TRIM_GRN', `Trim receipt ${g.grn_no}`, g.party_name, g.by_name);
+  for (const r of f.yarnProc.filter((x) => x.status !== 'DRAFT')) ev(r.created_at, 'YARN_PROCESS', `${r.ypo_no}: yarn sent for ${text(r.process_code)}`, `${r.party_name ?? ''} · ${qtyText(r.sent_kg, 'kg')}`, r.by_name);
+  for (const r of f.knitting) ev(r.created_at, 'KNITTING', `Knitting program ${r.program_no}`, `${qtyText(r.required_qty_kg, 'kg')} · now ${text(r.status)}`, r.by_name);
+  for (const r of f.fabricProc.filter((x) => x.status !== 'DRAFT')) ev(r.created_at, 'FABRIC_PROCESS', `${r.fpo_no}: fabric sent for ${text(r.sub_process)}`, `${r.party_name ?? ''} · ${qtyText(r.input_weight_kg, 'kg')}`, r.by_name);
+  for (const p of f.cuttingPlans) ev(p.created_at, 'CUTTING', `Cutting plan ${p.plan_no}`, `${p.part_name ?? ''} · ${qtyText(p.planned_cut_qty, 'pcs planned')}`, p.by_name);
+  for (const c of f.cuttings) ev(c.created_at, 'CUTTING', `Cut ${c.cut_no}`, qtyText(c.total_pieces, 'pcs'), c.by_name);
+  for (const d of dcs) ev(d.issued_at ?? d.created_at, d.kind ?? 'SEWING', `${d.challan_no}: sent for ${String(d.stage_name ?? 'process').toLowerCase()}`, `${d.party_name ?? 'In-house unit'} · ${qtyText(d.qty, 'pcs')}`, d.by_name);
+  const MOVE: Record<string, [StageKey, string]> = {
+    BUNDLE_CREATE: ['CUTTING', 'Bundles created'], SEWING_IN: ['SEWING', 'Loaded on sewing line'], SEWING_OUT: ['SEWING', 'Sewn'],
+    CHECKING_QC: ['CHECKING', 'Checked'], FINISHING_IN: ['FINISHING', 'Sent to finishing'], FINISHING_OUT: ['FINISHING', 'Finished'],
+    FINAL_QC: ['FINAL_QC', 'Final inspection'], FG_RECEIPT: ['FG_RECEIPT', 'Received in finished goods store'], PACK: ['PACKING', 'Packed'],
+    UNPACK: ['PACKING', 'Unpacked'], DC_RECEIPT: ['SEWING', 'Received back on a process DC'], DC_RETURN: ['SEWING', 'Returned unprocessed'],
+  };
+  for (const m of f.movements) if (MOVE[m.txn_type]) ev(m.at, MOVE[m.txn_type][0], MOVE[m.txn_type][1], `${qtyText(m.qty, 'pcs')} · ${m.bundles} bundle(s)`, m.by_name);
+  for (const r of fgHeads) if (!f.bundles.length) ev(r.created_at, 'FG_RECEIPT', `FG receipt ${r.receipt_no}`, qtyText(r.total_qty, 'pcs'), r.by_name);
+  for (const p of f.packings) ev(p.created_at, 'PACKING', `Packing order ${p.pack_no} opened`, qtyText(p.planned_qty, 'pcs planned'), p.by_name);
+  for (const p of f.packingLists) ev(p.confirmed_at ?? p.created_at, 'PACKING', `Packing list ${p.pl_no} ${p.confirmed_at ? 'confirmed' : 'drafted'}`, qtyText(p.total_qty, 'pcs'), p.by_name);
+  for (const d of f.dispatches) ev(d.created_at, 'SHIPMENT', `Dispatch ${d.dispatch_no}`, `${qtyText(d.total_qty, 'pcs')}${d.vehicle_no ? ` · ${d.vehicle_no}` : ''}`, d.by_name);
+  for (const x of f.shipments) { ev(x.created_at, 'SHIPMENT', `Shipment ${x.shipment_no} booked`, x.vessel_name); if (x.atd) ev(x.atd, 'SHIPMENT', `Shipment ${x.shipment_no} departed`, x.bl_no ? `BL ${x.bl_no}` : null); }
+  for (const i of f.invoices) ev(i.finalized_at ?? i.created_at, 'INVOICE', `Invoice ${i.invoice_no} ${i.doc_status === 'FINAL' ? 'finalised' : 'drafted'}`, money ? `${i.currency_code ?? ''} ${fmt(n(i.amount))}` : null, i.by_name);
+  for (const x of f.shippingBills) ev(x.sb_date ?? x.created_at, 'SHIPPING_BILL', `Shipping bill ${x.sb_no}`);
+  if (money) for (const r of f.receipts) ev(r.receipt_date, 'PAYMENT', `Payment ${r.receipt_no} received`, `${currency} ${fmt(n(r.allocated_fc) * n(r.share))}`, r.by_name);
+  for (const a of acts.values()) if (a.completed_by) ev(a.completed_at ?? a.actual_end_date, 'ORDER', `T&A: ${a.activity_name} marked complete`, a.remarks, a.completed_by_name);
+  events.sort((a, b) => b.at.localeCompare(a.at));
+
+  // ── Who is on it, and the last thing anyone did ──
+  const areaOf = (k: string) => STAGES.find((d) => d.key === k)?.label ?? k;
+  const touches = [
+    ...events.map((e) => ({ by: e.by, at: e.at, date: e.date, area: areaOf(e.stage) })),
+    ...f.changes.map((c) => ({ by: c.by_name as string | null, at: new Date(c.changed_at).toISOString(), date: ymd(c.changed_at)!, area: areaOf(c.stage) })),
+  ];
+  const latest = touches.filter((t) => t.by).sort((a, b) => b.at.localeCompare(a.at))[0];
+  const who = people(f, touches, approvals.find((a) => a.new_values.approval_state === 'APPROVED')?.by_name ?? null);
+  Object.assign(summary, {
+    assigned_to: who.assigned_to, involved: who.team.map((p) => p.name),
+    last_by: latest?.by ?? null, last_by_date: latest?.date ?? null,
+  });
   if (!opts.detail) return { summary, stages };
 
   // ── Where every piece is right now (counted from the bundles) ──
@@ -461,58 +544,14 @@ export function computeOrder(f: OrderFacts, opts: { today: string; money: boolea
   for (const r of fgRows) if (r.color_id != null) { const key = `${r.part_name}|${r.color_id}|${r.size_id}`; if (cells.has(key)) cells.get(key).fg += r.q; }
   const matrix = [...cells.values()].sort((a, b) => a.part.localeCompare(b.part) || a.color.localeCompare(b.color) || a.sort - b.sort || a.size.localeCompare(b.size, 'en', { numeric: true }));
 
-  // ── History: everything that happened, newest first ──
-  const events: { date: string; at: string; stage: StageKey; title: string; detail: string | null; by: string | null }[] = [];
-  const ev = (date: unknown, stage: StageKey, title: string, detail: string | null = null, byName: string | null = null) => {
-    const d = ymd(date);
-    if (d) events.push({ date: d, at: typeof date === 'string' ? d : new Date(date as Date).toISOString(), stage, title, detail, by: byName });
-  };
-  const qtyText = (q: unknown, unit: string) => `${fmt(n(q))} ${unit}`;
-  ev(so.created_at, 'ORDER', `Order ${so.so_no} entered`, `${so.buyer_name ?? ''} · ${qtyText(orderPcs, 'pcs')}`, so.created_by_name);
-  for (const a of f.audit) {
-    const v = typeof a.new_values === 'string' ? JSON.parse(a.new_values || '{}') : a.new_values ?? {};
-    if (v.approval_state) ev(a.changed_at, 'ORDER', `Order ${text(v.approval_state)}`, null, a.by_name);
-  }
-  for (const a of f.amendments) ev(a.created_at, 'ORDER', `Amendment ${a.amendment_no} (${text(a.amendment_type)})`, a.reason, a.by_name);
-  for (const x of f.samples) ev(x.created_at, 'SAMPLES', `Sample ${x.sample_no} requested`, text(x.sample_type), x.by_name);
-  for (const c of f.costings) ev(c.created_at, 'COSTING', `Costing ${c.costing_no} v${c.version} prepared`, null, c.by_name);
-  for (const b of boms) { ev(b.created_at, 'BOM', `BOM ${b.bom_no} created`, null, b.by_name); if (b.approved_at) ev(b.approved_at, 'BOM', `BOM ${b.bom_no} approved`, null, b.approved_by_name); }
-  for (const m of f.mrp) ev(m.created_at, 'MRP', `Material planning run ${m.mrp_no}`, null, m.by_name);
-  for (const p of f.pos) ev(p.created_at, 'MATERIAL_PO', `Purchase order ${p.po_no} raised`, `${p.party_name ?? ''} · ${qtyText(p.qty, 'kg')}`, p.by_name);
-  for (const g of f.grns) ev(g.created_at, 'MATERIAL_GRN', `Goods receipt ${g.grn_no}`, `${g.party_name ?? ''} · ${qtyText(g.qty, 'kg')}${n(g.rejected) ? `, ${qtyText(g.rejected, 'kg')} rejected` : ''}`, g.by_name);
-  for (const p of f.trimPos) ev(p.created_at, 'TRIM_PO', `Trim PO ${p.po_no} raised`, `${p.party_name ?? ''} · ${p.items} item(s)`, p.by_name);
-  for (const g of f.trimGrns) ev(g.created_at, 'TRIM_GRN', `Trim receipt ${g.grn_no}`, g.party_name, g.by_name);
-  for (const r of f.yarnProc) ev(r.created_at, 'YARN_PROCESS', `${r.ypo_no}: yarn sent for ${text(r.process_code)}`, `${r.party_name ?? ''} · ${qtyText(r.sent_kg, 'kg')}`, r.by_name);
-  for (const r of f.knitting) ev(r.created_at, 'KNITTING', `Knitting program ${r.program_no}`, `${qtyText(r.required_qty_kg, 'kg')} · now ${text(r.status)}`, r.by_name);
-  for (const r of f.fabricProc) ev(r.created_at, 'FABRIC_PROCESS', `${r.fpo_no}: fabric sent for ${text(r.sub_process)}`, `${r.party_name ?? ''} · ${qtyText(r.input_weight_kg, 'kg')}`, r.by_name);
-  for (const p of f.cuttingPlans) ev(p.created_at, 'CUTTING', `Cutting plan ${p.plan_no}`, `${p.part_name ?? ''} · ${qtyText(p.planned_cut_qty, 'pcs planned')}`, p.by_name);
-  for (const c of f.cuttings) ev(c.created_at, 'CUTTING', `Cut ${c.cut_no}`, qtyText(c.total_pieces, 'pcs'), c.by_name);
-  for (const d of dcs) ev(d.issued_at ?? d.created_at, d.kind ?? 'SEWING', `${d.challan_no}: sent for ${String(d.stage_name ?? 'process').toLowerCase()}`, `${d.party_name ?? 'In-house unit'} · ${qtyText(d.qty, 'pcs')}`, d.by_name);
-  const MOVE: Record<string, [StageKey, string]> = {
-    BUNDLE_CREATE: ['CUTTING', 'Bundles created'], SEWING_IN: ['SEWING', 'Loaded on sewing line'], SEWING_OUT: ['SEWING', 'Sewn'],
-    CHECKING_QC: ['CHECKING', 'Checked'], FINISHING_IN: ['FINISHING', 'Sent to finishing'], FINISHING_OUT: ['FINISHING', 'Finished'],
-    FINAL_QC: ['FINAL_QC', 'Final inspection'], FG_RECEIPT: ['FG_RECEIPT', 'Received in finished goods store'], PACK: ['PACKING', 'Packed'],
-    UNPACK: ['PACKING', 'Unpacked'], DC_RECEIPT: ['SEWING', 'Received back on a process DC'], DC_RETURN: ['SEWING', 'Returned unprocessed'],
-  };
-  for (const m of f.movements) if (MOVE[m.txn_type]) ev(m.at, MOVE[m.txn_type][0], MOVE[m.txn_type][1], `${qtyText(m.qty, 'pcs')} · ${m.bundles} bundle(s)`, m.by_name);
-  for (const r of fgHeads) if (!f.bundles.length) ev(r.created_at, 'FG_RECEIPT', `FG receipt ${r.receipt_no}`, qtyText(r.total_qty, 'pcs'), r.by_name);
-  for (const p of f.packings) ev(p.created_at, 'PACKING', `Packing order ${p.pack_no} opened`, qtyText(p.planned_qty, 'pcs planned'), p.by_name);
-  for (const p of f.packingLists) ev(p.confirmed_at ?? p.created_at, 'PACKING', `Packing list ${p.pl_no} ${p.confirmed_at ? 'confirmed' : 'drafted'}`, qtyText(p.total_qty, 'pcs'), p.by_name);
-  for (const d of f.dispatches) ev(d.created_at, 'SHIPMENT', `Dispatch ${d.dispatch_no}`, `${qtyText(d.total_qty, 'pcs')}${d.vehicle_no ? ` · ${d.vehicle_no}` : ''}`, d.by_name);
-  for (const x of f.shipments) { ev(x.created_at, 'SHIPMENT', `Shipment ${x.shipment_no} booked`, x.vessel_name); if (x.atd) ev(x.atd, 'SHIPMENT', `Shipment ${x.shipment_no} departed`, x.bl_no ? `BL ${x.bl_no}` : null); }
-  for (const i of f.invoices) ev(i.finalized_at ?? i.created_at, 'INVOICE', `Invoice ${i.invoice_no} ${i.doc_status === 'FINAL' ? 'finalised' : 'drafted'}`, money ? `${i.currency_code ?? ''} ${fmt(n(i.amount))}` : null, i.by_name);
-  for (const x of f.shippingBills) ev(x.sb_date ?? x.created_at, 'SHIPPING_BILL', `Shipping bill ${x.sb_no}`);
-  if (money) for (const r of f.receipts) ev(r.receipt_date, 'PAYMENT', `Payment ${r.receipt_no} received`, `${currency} ${fmt(n(r.allocated_fc) * n(r.share))}`, r.by_name);
-  for (const a of acts.values()) if (a.completed_by) ev(a.completed_at ?? a.actual_end_date, 'ORDER', `T&A: ${a.activity_name} marked complete`, a.remarks, a.completed_by_name);
-  events.sort((a, b) => b.at.localeCompare(a.at));
-
   const milestones = [...acts.values()].sort((a, b) => n(a.sequence_no) - n(b.sequence_no)).map((a) => ({
     code: a.activity_code, name: a.activity_name, planned_start: ymd(a.planned_start_date), planned_end: ymd(a.planned_end_date),
-    actual_end: ymd(a.actual_end_date), status: a.status,
+    actual_end: ymd(a.actual_end_date), status: a.status, completed_by: a.completed_by_name ?? null,
   }));
 
   return {
     summary, stages, alerts, position, contractors, matrix, events,
+    people: who, changes: changeLog(f, money),
     schedule: f.tna ? { id: Number(f.tna.id), tna_no: f.tna.tna_no, status: f.tna.status, shipment_date: ymd(f.tna.shipment_date), milestones } : null,
   };
 }

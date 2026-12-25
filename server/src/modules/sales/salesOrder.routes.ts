@@ -129,6 +129,18 @@ async function loadLines(id: number, cid: number) {
   return lines;
 }
 
+/** Ordered quantity per part · colour · size, as recorded in the audit trail when lines are saved. */
+async function qtyByCell(id: number, cid: number): Promise<Record<string, number>> {
+  const out: Record<string, number> = {};
+  for (const l of await loadLines(id, cid)) {
+    for (const s of l.skus as any[]) {
+      const key = [l.part_name, s.color_name, s.size_code].filter(Boolean).join(' · ');
+      out[key] = (out[key] ?? 0) + Number(s.qty || 0);
+    }
+  }
+  return out;
+}
+
 /**
  * Assort colour of an order line, matched the way downstream screens know a
  * job: IO number + style + colour. Returns null when none was entered.
@@ -668,6 +680,8 @@ salesOrderRouter.put('/:id', requirePermission('SALES_ORDER.UPDATE'), ah(async (
       throw Conflict('This order has amendments — change its quantities with "Amend order" (add / cancel quantity), not by editing the lines');
     }
   }
+  // the line list is rewritten on save, so the quantities are noted before and after for the audit trail
+  const qtyBefore = body.lines ? await qtyByCell(id, req.user!.companyId) : undefined;
   const after = await transaction(async (tx) => {
     const { lines, ...h } = body;
     const cols: Record<string, unknown> = { ...h, updated_by: req.user!.id };
@@ -692,7 +706,8 @@ salesOrderRouter.put('/:id', requirePermission('SALES_ORDER.UPDATE'), ah(async (
     return txQueryOne(tx, `SELECT * FROM trx_sales_order WHERE id = ?`, [id]);
   });
 
-  await audit(req, 'trx_sales_order', id, 'UPDATE', before, after);
+  if (body.lines) await audit(req, 'trx_sales_order', id, 'UPDATE', { ...before, qty_by: qtyBefore }, { ...after, qty_by: await qtyByCell(id, req.user!.companyId) });
+  else await audit(req, 'trx_sales_order', id, 'UPDATE', before, after);
   res.json({ data: after });
 }));
 

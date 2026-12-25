@@ -9,7 +9,6 @@ export interface OrderFacts {
   lines: any[];
   orderSkus: any[];
   amendments: any[];
-  audit: any[];
   samples: any[];
   costings: any[];
   boms: any[];
@@ -21,6 +20,7 @@ export interface OrderFacts {
   yarnProc: any[];
   knitting: any[];
   knitRolls: any[];
+  knitReceipts: any[];
   fabricProc: any[];
   cuttingPlans: any[];
   cuttings: any[];
@@ -42,14 +42,26 @@ export interface OrderFacts {
   incentives: any[];
   tna: any | null;
   tnaActivities: any[];
+  tnaHistory: any[];
+  followers: any[];
+  cads: any[];
+  markers: any[];
+  colourMaps: any[];
+  colourMapLog: any[];
+  colourFixes: any[];
+  /** Audit-trail rows of every record of this order (values only on the order page). */
+  changes: any[];
+  /** Names for ids that appear in changed values: key is `<field>:<id>`. */
+  names: Map<string, string>;
 }
 
 const empty = (so: any): OrderFacts => ({
-  so, lines: [], orderSkus: [], amendments: [], audit: [], samples: [], costings: [], boms: [], mrp: [], pos: [], grns: [],
+  so, lines: [], orderSkus: [], amendments: [], samples: [], costings: [], boms: [], mrp: [], pos: [], grns: [],
   trimPos: [], trimGrns: [], yarnProc: [], knitting: [], knitRolls: [], fabricProc: [], cuttingPlans: [], cuttings: [],
   lays: [], bundles: [], movements: [], dcs: [], mpJobs: [], sewingOut: [], finalQc: [], fgReceipts: [], packings: [],
   packingLists: [], dispatches: [], shipments: [], invoices: [], shippingBills: [], receipts: [], incentives: [],
-  tna: null, tnaActivities: [],
+  tna: null, tnaActivities: [], tnaHistory: [], knitReceipts: [], followers: [], cads: [], markers: [], colourMaps: [],
+  colourMapLog: [], colourFixes: [], changes: [], names: new Map(),
 });
 
 export const jobNo = (so: any): string => String(so.io_no || so.so_no);
@@ -60,11 +72,11 @@ export const jobNo = (so: any): string => String(so.io_no || so.so_no);
  */
 export async function loadFacts(cid: number, soIds: number[] | null, detail = false): Promise<OrderFacts[]> {
   const sos = await query<any>(
-    `SELECT so.*, b.party_name AS buyer_name, cur.code AS currency_code, u.full_name AS merchandiser_name, cu.full_name AS created_by_name
+    `SELECT so.*, b.party_name AS buyer_name, cur.code AS currency_code, mer.party_name AS merchandiser_name, cu.full_name AS created_by_name
        FROM trx_sales_order so
        LEFT JOIN mst_party b ON b.id = so.buyer_id
        LEFT JOIN cfg_currency cur ON cur.id = so.currency_id
-       LEFT JOIN mst_user u ON u.id = so.merchandiser_id
+       LEFT JOIN mst_party mer ON mer.id = so.merchandiser_id AND mer.company_id = so.company_id
        LEFT JOIN mst_user cu ON cu.id = so.created_by
       WHERE so.company_id = ? AND so.is_deleted = 0 ${soIds ? 'AND so.id IN (?)' : ''}
       ORDER BY so.so_date DESC, so.id DESC`, soIds ? [cid, soIds] : [cid]);
@@ -77,11 +89,12 @@ export async function loadFacts(cid: number, soIds: number[] | null, detail = fa
   for (const s of sos) { byJob.set(String(s.so_no), Number(s.id)); if (s.io_no) byJob.set(String(s.io_no), Number(s.id)); }
   const jobs = [...byJob.keys()];
 
-  /** Attach rows to their order by so_id, falling back to the job number. */
+  /** Attach rows to their order by so_id; only a row with no so_id falls back to the job number. */
   const put = (key: keyof OrderFacts, rows: any[]) => {
     for (const r of rows) {
-      const id = r.so_id != null && out.has(Number(r.so_id)) ? Number(r.so_id) : byJob.get(String(r.io_no ?? ''));
-      if (id != null) (out.get(id)![key] as any[]).push(r);
+      // a row naming an order outside this set belongs to that order, not to another one sharing its I/O number
+      const id = r.so_id != null ? Number(r.so_id) : byJob.get(String(r.io_no ?? ''));
+      if (id != null && out.has(id)) (out.get(id)![key] as any[]).push(r);
     }
   };
   const load = async (key: keyof OrderFacts, sql: string, params: unknown[]) => put(key, await query<any>(sql, params));
@@ -90,7 +103,7 @@ export async function loadFacts(cid: number, soIds: number[] | null, detail = fa
     load('lines', `SELECT l.so_id, l.id, l.style_id, st.style_code, st.style_name, st.image_url, UPPER(TRIM(l.part_name)) part_name,
         l.qty_per_set, l.set_group, l.order_qty, l.plan_cut_qty
       FROM trx_sales_order_line l LEFT JOIN mst_style st ON st.id = l.style_id WHERE l.so_id IN (?)`, [ids]),
-    load('amendments', `SELECT a.so_id, a.amendment_no, a.amendment_date, a.amendment_type, a.reason, a.total_qty, a.status, a.created_at, u.full_name by_name
+    load('amendments', `SELECT a.so_id, a.amendment_no, a.amendment_date, a.amendment_type, a.reason, a.total_qty, a.status, a.created_at, a.id, u.full_name by_name
       FROM trx_sales_order_amendment a LEFT JOIN mst_user u ON u.id = a.created_by WHERE a.so_id IN (?) AND a.company_id = ?`, [ids, cid]),
     load('boms', `SELECT so.id AS so_id, b.so_id AS bom_so_id, b.id, b.style_id, b.bom_no, b.version, b.approval_state, b.created_at, b.approved_at,
         cu.full_name by_name, au.full_name approved_by_name
@@ -108,10 +121,20 @@ export async function loadFacts(cid: number, soIds: number[] | null, detail = fa
       WHERE p.company_id = ? AND p.is_deleted = 0 AND COALESCE(p.approval_state,'') NOT IN ('CANCELLED','REJECTED')
         AND COALESCE(l.so_id, p.so_id) IN (?) AND COALESCE(l.material_type,'') <> 'TRIM'
       GROUP BY COALESCE(l.so_id, p.so_id), p.id, v.party_name, u.full_name`, [cid, ids]),
-    load('grns', `SELECT l.so_id, g.id, g.grn_no, g.grn_date, g.created_at, v.party_name, u.full_name by_name,
+    load('grns', `SELECT COALESCE(l.so_id, pl.so_id, p.so_id) so_id, g.id, g.grn_no, g.grn_date, g.created_at, v.party_name, u.full_name by_name,
         SUM(l.received_qty - COALESCE(l.rejected_qty,0)) qty, SUM(COALESCE(l.rejected_qty,0)) rejected, GROUP_CONCAT(DISTINCT l.material_type) materials
-      FROM trx_grn g JOIN trx_grn_line l ON l.grn_id = g.id LEFT JOIN mst_party v ON v.id = g.supplier_id LEFT JOIN mst_user u ON u.id = g.created_by
-      WHERE g.company_id = ? AND l.so_id IN (?) AND COALESCE(l.material_type,'') <> 'TRIM' GROUP BY l.so_id, g.id, v.party_name, u.full_name`, [cid, ids]),
+      FROM trx_grn g JOIN trx_grn_line l ON l.grn_id = g.id
+      LEFT JOIN trx_purchase_order_line pl ON pl.id = l.po_line_id
+      LEFT JOIN trx_purchase_order p ON p.id = COALESCE(pl.po_id, l.po_id, g.po_id) AND p.company_id = g.company_id
+      LEFT JOIN mst_party v ON v.id = g.supplier_id LEFT JOIN mst_user u ON u.id = g.created_by
+      WHERE g.company_id = ? AND COALESCE(l.so_id, pl.so_id, p.so_id) IN (?) AND COALESCE(l.material_type,'') <> 'TRIM'
+        -- not goods bought for the order: opening stock, and material coming back from knitting / processing
+        AND g.grn_no NOT LIKE 'OPN-%'
+        AND NOT EXISTS (SELECT 1 FROM trx_process_receipt x WHERE x.grn_id = g.id)
+        AND NOT EXISTS (SELECT 1 FROM trx_fabric_process_inward x WHERE x.grn_id = g.id)
+        AND NOT EXISTS (SELECT 1 FROM trx_yarn_process_inward x WHERE x.grn_id = g.id OR x.reject_grn_id = g.id)
+        AND NOT EXISTS (SELECT 1 FROM trx_yarn_process_return x WHERE x.grn_id = g.id)
+      GROUP BY COALESCE(l.so_id, pl.so_id, p.so_id), g.id, v.party_name, u.full_name`, [cid, ids]),
     load('trimPos', `SELECT l.so_id, p.io_no, p.id, p.po_no, p.po_date, p.delivery_date, p.status, p.created_at, v.party_name, u.full_name by_name,
         COUNT(*) items, SUM(LEAST(COALESCE(l.received_qty,0) / NULLIF(l.order_qty,0), 1)) received_ratio,
         SUM(CASE WHEN COALESCE(l.received_qty,0) >= l.order_qty * 0.999 OR COALESCE(l.short_closed,0) > 0 THEN 1 ELSE 0 END) items_done
@@ -134,12 +157,15 @@ export async function loadFacts(cid: number, soIds: number[] | null, detail = fa
     load('knitRolls', `SELECT k.so_id, k.io_no, r.program_id, r.receipt_date, SUM(r.net_weight_kg) kg
       FROM trx_knitting_roll r JOIN trx_knitting_program k ON k.id = r.program_id
       WHERE r.company_id = ? AND (k.so_id IN (?) OR k.io_no IN (?)) GROUP BY k.so_id, k.io_no, r.program_id, r.receipt_date`, [cid, ids, jobs]),
+    load('knitReceipts', `SELECT k.so_id, k.io_no, r.src_id program_id, r.receipt_date, r.receipt_type, r.output_qty kg
+      FROM trx_process_receipt r JOIN trx_knitting_program k ON k.id = r.src_id
+      WHERE r.company_id = ? AND r.src_type = 'KNITTING_PROGRAM' AND (k.so_id IN (?) OR k.io_no IN (?))`, [cid, ids, jobs]),
     load('fabricProc', `SELECT f.so_id, f.io_no, f.id, f.fpo_no, f.fpo_date, f.sub_process, f.color_name, f.status, f.expected_return_date,
         f.input_weight_kg, f.output_weight_kg, f.process_loss_kg, f.created_at, v.party_name, u.full_name by_name
       FROM trx_fabric_process_order f LEFT JOIN mst_party v ON v.id = f.vendor_id LEFT JOIN mst_user u ON u.id = f.created_by
       WHERE f.company_id = ? AND f.status <> 'CANCELLED' AND (f.so_id IN (?) OR f.io_no IN (?))`, [cid, ids, jobs]),
     load('cuttingPlans', `SELECT p.so_id, p.io_no, p.id, p.plan_no, p.plan_date, p.required_date, p.status, p.part_name, p.planned_cut_qty, p.actual_cut_qty,
-        p.created_at, u.full_name by_name
+        p.cad_req_id, p.created_at, u.full_name by_name
       FROM trx_cutting_plan p LEFT JOIN mst_user u ON u.id = p.created_by
       WHERE p.company_id = ? AND p.status <> 'CANCELLED' AND (p.so_id IN (?) OR p.io_no IN (?))`, [cid, ids, jobs]),
     load('cuttings', `SELECT c.io_no, c.id, c.cut_no, c.cut_date, c.total_pieces, c.created_at, u.full_name by_name
@@ -180,7 +206,9 @@ export async function loadFacts(cid: number, soIds: number[] | null, detail = fa
     load('dispatches', `SELECT d.so_id, d.io_no, d.id, d.dispatch_no, d.dispatch_date, d.total_qty, d.total_cartons, d.vehicle_no, d.lr_no, d.delivered_date, d.created_at, u.full_name by_name
       FROM trx_dispatch d LEFT JOIN mst_user u ON u.id = d.created_by WHERE d.company_id = ? AND (d.so_id IN (?) OR d.io_no IN (?))`, [cid, ids, jobs]),
     load('shipments', `SELECT s.so_id, s.io_no, s.id, s.shipment_no, s.mode, s.total_qty, s.tracking_status, s.etd, s.eta, s.atd, s.ata, s.bl_no, s.vessel_name, s.created_at
-      FROM trx_shipment s WHERE s.company_id = ? AND COALESCE(s.tracking_status,'') <> 'CANCELLED' AND (s.so_id IN (?) OR s.io_no IN (?))`, [cid, ids, jobs]),
+      FROM trx_shipment s WHERE s.company_id = ? AND COALESCE(s.tracking_status,'') <> 'CANCELLED'
+        -- cancelling a shipment only marks its remarks
+        AND COALESCE(s.remarks,'') NOT LIKE '%[CANCELLED]%' AND (s.so_id IN (?) OR s.io_no IN (?))`, [cid, ids, jobs]),
     loadFinance(cid, ids, out),
     loadStyleRecords(cid, ids, out),
     loadTna(cid, ids, out),
@@ -191,24 +219,36 @@ export async function loadFacts(cid: number, soIds: number[] | null, detail = fa
     load('movements', `SELECT m.io_no, DATE(m.moved_at) \`day\`, m.txn_type, MAX(m.moved_at) at, SUM(m.moved_qty) qty, COUNT(DISTINCT m.bundle_id) bundles, u.full_name by_name
       FROM trx_bundle_movement m LEFT JOIN mst_user u ON u.id = m.moved_by
       WHERE m.company_id = ? AND m.io_no IN (?) GROUP BY m.io_no, DATE(m.moved_at), m.txn_type, u.full_name`, [cid, jobs]),
-    detail ? load('audit', `SELECT a.record_id so_id, a.action, a.new_values, a.changed_at, u.full_name by_name
-      FROM log_audit a LEFT JOIN mst_user u ON u.id = a.changed_by
-      WHERE a.company_id = ? AND a.table_name = 'trx_sales_order' AND a.record_id IN (?) ORDER BY a.changed_at`, [cid, ids]) : null,
   ]);
+  await loadPeople(cid, ids, out, detail);
   return [...out.values()];
 }
 
-/** Costing and samples belong to the style (a sample also to the orders its cost was allocated to). */
+/**
+ * Costing and samples are kept against the style, so a repeat order would inherit another order's work. They are `linked`
+ * to an order when its cost was allocated to it, or when it is the only order of that style (for samples: and buyer).
+ */
 async function loadStyleRecords(cid: number, ids: number[], out: Map<number, OrderFacts>) {
+  const liveAlloc = `FROM trx_sample_alloc_line al JOIN trx_sample_alloc_batch ab ON ab.id = al.batch_id
+    WHERE ab.sample_id = s.id AND al.reversed_at IS NULL AND ab.status NOT IN ('DRAFT','REJECTED','CANCELLED','REVERSED')`;
   const [costings, samples] = await Promise.all([
-    query<any>(`SELECT DISTINCT l.so_id, c.id, c.costing_no, c.version, c.costing_date, c.approved_at, c.created_at, u.full_name by_name
+    query<any>(`SELECT DISTINCT l.so_id, c.id, c.costing_no, c.version, c.costing_date, c.approved_at, c.created_at, u.full_name by_name,
+        (SELECT COUNT(DISTINCT l2.so_id) FROM trx_sales_order_line l2 JOIN trx_sales_order s2 ON s2.id = l2.so_id
+          WHERE l2.style_id = c.style_id AND s2.company_id = c.company_id AND s2.is_deleted = 0 AND s2.approval_state <> 'CANCELLED') <= 1 AS linked
       FROM trx_sales_order_line l JOIN trx_costing c ON c.style_id = l.style_id AND c.company_id = ? AND c.is_deleted = 0
       LEFT JOIN mst_user u ON u.id = c.created_by WHERE l.so_id IN (?)`, [cid, ids]),
     query<any>(`SELECT DISTINCT so.id so_id, s.id, s.sample_no, s.sample_type, s.request_date, s.target_date, s.submit_date, s.completed_date,
-        s.status, s.approval_status, s.created_at, u.full_name by_name
+        s.status, s.approval_status, s.created_at, u.full_name by_name,
+        (EXISTS (SELECT 1 ${liveAlloc} AND al.so_id = so.id) OR (
+           NOT EXISTS (SELECT 1 ${liveAlloc})
+           AND (SELECT COUNT(DISTINCT l2.so_id) FROM trx_sales_order_line l2 JOIN trx_sales_order s2 ON s2.id = l2.so_id
+                 WHERE l2.style_id = s.style_id AND s2.company_id = so.company_id AND s2.buyer_id = so.buyer_id
+                   AND s2.is_deleted = 0 AND s2.approval_state <> 'CANCELLED') <= 1)) AS linked
       FROM trx_sales_order so
-      JOIN trx_sales_order_line l ON l.so_id = so.id
-      JOIN trx_sample s ON s.company_id = so.company_id AND s.is_deleted = 0 AND s.style_id = l.style_id AND (s.buyer_id IS NULL OR s.buyer_id = so.buyer_id)
+      JOIN trx_sample s ON s.company_id = so.company_id AND s.is_deleted = 0
+        AND ((s.style_id IN (SELECT style_id FROM trx_sales_order_line WHERE so_id = so.id) AND (s.buyer_id IS NULL OR s.buyer_id = so.buyer_id))
+          OR s.id IN (SELECT ab.sample_id FROM trx_sample_alloc_line al JOIN trx_sample_alloc_batch ab ON ab.id = al.batch_id
+                       WHERE al.so_id = so.id AND al.reversed_at IS NULL AND ab.status NOT IN ('DRAFT','REJECTED','CANCELLED','REVERSED')))
       LEFT JOIN mst_user u ON u.id = s.created_by
       WHERE so.id IN (?) AND so.company_id = ? AND COALESCE(s.status,'') <> 'CANCELLED'`, [ids, cid]),
   ]);
@@ -245,7 +285,7 @@ async function loadFinance(cid: number, ids: number[], out: Map<number, OrderFac
     f.invoices.push({ ...inv, share });
     for (const r of sbs) if (Number(r.invoice_id) === Number(inv.id)) f.shippingBills.push(r);
     for (const r of receipts) if (Number(r.invoice_id) === Number(inv.id)) f.receipts.push({ ...r, share });
-    for (const r of incentives) if (Number(r.invoice_id) === Number(inv.id)) f.incentives.push(r);
+    for (const r of incentives) if (Number(r.invoice_id) === Number(inv.id)) f.incentives.push({ ...r, share });
   }
 }
 
@@ -260,4 +300,147 @@ async function loadTna(cid: number, ids: number[], out: Map<number, OrderFacts>)
   const acts = await query<any>(`SELECT a.*, u.full_name completed_by_name FROM trx_tna_activity a LEFT JOIN mst_user u ON u.id = a.completed_by
      WHERE a.tna_id IN (?) ORDER BY a.sequence_no, a.id`, [tnaIds]);
   for (const f of out.values()) if (f.tna) f.tnaActivities = acts.filter((a) => Number(a.tna_id) === Number(f.tna.id));
+}
+
+/** Records whose audit-trail rows belong to an order: table → how to list them and where they sit in the journey. */
+const AUDITED: [table: string, rows: (f: OrderFacts) => any[], stage: string, label: (r: any) => string, link?: (r: any) => string][] = [
+  ['trx_sales_order', (f) => [f.so], 'ORDER', (r) => `Order ${r.so_no}`, (r) => `/sales/orders/${r.id}`],
+  ['trx_sales_order_amendment', (f) => f.amendments, 'ORDER', (r) => `Amendment ${r.amendment_no}`],
+  ['trx_sample', (f) => f.samples.filter((x) => Number(x.linked)), 'SAMPLES', (r) => `Sample ${r.sample_no}`, (r) => `/sales/samples/${r.id}`],
+  ['trx_costing', (f) => f.costings.filter((x) => Number(x.linked)), 'COSTING', (r) => `Costing ${r.costing_no} v${r.version}`],
+  ['trx_bom', (f) => f.boms, 'BOM', (r) => `BOM ${r.bom_no}`, (r) => `/masters/boms/${r.id}`],
+  ['trx_cad_requirement', (f) => f.cads, 'CUTTING', (r) => `CAD ${r.req_no} ${r.cad_version ?? ''}`.trim()],
+  ['trx_cad_marker_file', (f) => f.markers, 'CUTTING', (r) => `Marker ${r.marker_ref ?? r.file_name}`],
+  ['trx_mrp_run', (f) => f.mrp, 'MRP', (r) => `MRP ${r.mrp_no}`],
+  ['trx_purchase_order', (f) => f.pos, 'MATERIAL_PO', (r) => `Purchase order ${r.po_no}`],
+  ['trx_grn', (f) => f.grns, 'MATERIAL_GRN', (r) => `Goods receipt ${r.grn_no}`],
+  ['trx_trim_po', (f) => f.trimPos, 'TRIM_PO', (r) => `Trim PO ${r.po_no}`],
+  ['trx_trim_grn', (f) => f.trimGrns, 'TRIM_GRN', (r) => `Trim receipt ${r.grn_no}`],
+  ['trx_yarn_process_order', (f) => f.yarnProc, 'YARN_PROCESS', (r) => r.ypo_no],
+  ['trx_knitting_program', (f) => f.knitting, 'KNITTING', (r) => `Knitting ${r.program_no}`],
+  ['trx_fabric_process_order', (f) => f.fabricProc, 'FABRIC_PROCESS', (r) => r.fpo_no],
+  ['trx_cutting_plan', (f) => f.cuttingPlans, 'CUTTING', (r) => `Cutting plan ${r.plan_no}`, (r) => `/production/cutting-plans/${r.id}`],
+  ['trx_jobwork_challan', (f) => f.dcs, 'SEWING', (r) => r.challan_no, (r) => `/production/jobwork-challans?dc=${r.id}`],
+  ['trx_fg_receipt', (f) => f.fgReceipts, 'FG_RECEIPT', (r) => `FG receipt ${r.receipt_no}`],
+  ['trx_packing', (f) => f.packings, 'PACKING', (r) => `Packing ${r.pack_no}`],
+  ['trx_packing_list', (f) => f.packingLists, 'PACKING', (r) => `Packing list ${r.pl_no}`, (r) => `/logistics/packing-lists/${r.id}`],
+  ['trx_dispatch', (f) => f.dispatches, 'SHIPMENT', (r) => `Dispatch ${r.dispatch_no}`, (r) => `/logistics/dispatches/${r.id}`],
+  ['trx_shipment', (f) => f.shipments, 'SHIPMENT', (r) => `Shipment ${r.shipment_no}`, (r) => `/logistics/shipments/${r.id}`],
+  ['trx_commercial_invoice', (f) => f.invoices, 'INVOICE', (r) => `Invoice ${r.invoice_no}`, (r) => `/export/invoices/${r.id}`],
+  ['trx_shipping_bill', (f) => f.shippingBills, 'SHIPPING_BILL', (r) => `Shipping bill ${r.sb_no}`, (r) => `/export/shipping-bills/${r.id}`],
+  // shared by every order of the style
+  ['mst_style', (f) => [...new Map(f.lines.map((l) => [l.style_id, { id: l.style_id, style_code: l.style_code }])).values()], 'SAMPLES', (r) => `Style ${r.style_code}`],
+  ['mst_style_colour_map', (f) => f.colourMaps, 'SAMPLES', (r) => `Colour mapping ${r.buyer_colour_name}`],
+];
+
+/** Ids inside changed values that are shown as names. */
+const NAMED: Record<string, [table: string, column: string]> = {
+  color_id: ['mst_color', 'color_name'], fabric_id: ['mst_fabric', 'fabric_name'], style_id: ['mst_style', 'style_code'],
+  buyer_id: ['mst_party', 'party_name'], agent_id: ['mst_party', 'party_name'], merchandiser_id: ['mst_party', 'party_name'],
+  supplier_id: ['mst_party', 'party_name'], vendor_id: ['mst_party', 'party_name'], internal_colour_id: ['mst_internal_colour', 'colour_name'],
+};
+
+export const asJson = (v: unknown): any => {
+  if (typeof v !== 'string') return v ?? null;
+  try { return JSON.parse(v); } catch { return v; }
+};
+
+/** Who is on the order and who changed what: assignments, CAD, colour mapping, colour corrections and the audit trail. */
+async function loadPeople(cid: number, ids: number[], out: Map<number, OrderFacts>, detail: boolean) {
+  const all = [...out.values()];
+  const styleIds = [...new Set(all.flatMap((f) => f.lines.map((l) => Number(l.style_id))).filter(Boolean))];
+  const jobs = [...new Set(all.map((f) => jobNo(f.so)))];
+  const planCads = [...new Set(all.flatMap((f) => f.cuttingPlans.map((p) => Number(p.cad_req_id))).filter(Boolean))];
+  const usesStyle = (f: OrderFacts, styleId: unknown) => f.lines.some((l) => Number(l.style_id) === Number(styleId));
+
+  const [followers, cads, maps, fixes] = await Promise.all([
+    query<any>(`SELECT f.id, f.so_id, f.user_id, f.role, f.added_at, f.removed_at, u.full_name name, a.full_name added_by_name, r.full_name removed_by_name
+        FROM trx_order_follower f JOIN mst_user u ON u.id = f.user_id LEFT JOIN mst_user a ON a.id = f.added_by LEFT JOIN mst_user r ON r.id = f.removed_by
+       WHERE f.company_id = ? AND f.so_id IN (?) ORDER BY f.id`, [cid, ids]),
+    query<any>(`SELECT c.id, c.req_no, c.cad_version, c.status, c.internal_ir_no, c.style_id, c.req_date, c.created_at, c.updated_at, u.full_name by_name
+        FROM trx_cad_requirement c LEFT JOIN mst_user u ON u.id = c.created_by
+       WHERE c.company_id = ? AND (c.internal_ir_no IN (?) OR c.id IN (?) OR (COALESCE(c.internal_ir_no,'') = '' AND c.style_id IN (?)))`,
+      [cid, jobs, planCads.length ? planCads : [0], styleIds.length ? styleIds : [0]]),
+    styleIds.length ? query<any>(`SELECT m.id, m.style_id, m.buyer_id, m.placement, m.buyer_colour_name, m.internal_colour_id, ic.colour_name internal_colour,
+          m.status, m.revision_no, m.created_at, m.submitted_at, m.approved_at, cu.full_name by_name, su.full_name submitted_by_name, au.full_name approved_by_name
+        FROM mst_style_colour_map m LEFT JOIN mst_internal_colour ic ON ic.id = m.internal_colour_id
+        LEFT JOIN mst_user cu ON cu.id = m.created_by LEFT JOIN mst_user su ON su.id = m.submitted_by LEFT JOIN mst_user au ON au.id = m.approved_by
+       WHERE m.company_id = ? AND m.style_id IN (?)`, [cid, styleIds]) : [],
+    query<any>(`SELECT x.id, r.so_id, x.fix_no, x.roll_no, x.qty_kg, x.old_color_name, x.new_color_name, x.old_shade, x.new_shade, x.reason, x.status,
+          x.requested_at, x.approved_at, x.approval_remarks, ru.full_name by_name, au.full_name approved_by_name
+        FROM trx_fabric_roll_colour_fix x JOIN trx_fabric_roll r ON r.id = x.roll_id
+        LEFT JOIN mst_user ru ON ru.id = x.requested_by LEFT JOIN mst_user au ON au.id = x.approved_by
+       WHERE x.company_id = ? AND r.so_id IN (?)`, [cid, ids]),
+  ]);
+  for (const r of followers) out.get(Number(r.so_id))?.followers.push(r);
+  for (const r of fixes) out.get(Number(r.so_id))?.colourFixes.push(r);
+  for (const f of all) {
+    const planned = new Set(f.cuttingPlans.map((p) => Number(p.cad_req_id)));
+    f.cads = cads.filter((c) => c.internal_ir_no === jobNo(f.so) || planned.has(Number(c.id)) || (!c.internal_ir_no && usesStyle(f, c.style_id)));
+    f.colourMaps = maps.filter((m) => usesStyle(f, m.style_id) && (!m.buyer_id || Number(m.buyer_id) === Number(f.so.buyer_id)));
+  }
+
+  const cadIds = cads.map((c) => Number(c.id));
+  const mapIds = maps.map((m) => Number(m.id));
+  const [markers, mapLog] = await Promise.all([
+    cadIds.length ? query<any>(`SELECT m.id, m.cad_req_id, m.marker_ref, m.file_name, m.uploaded_at, u.full_name by_name
+        FROM trx_cad_marker_file m LEFT JOIN mst_user u ON u.id = m.uploaded_by WHERE m.company_id = ? AND m.cad_req_id IN (?)`, [cid, cadIds]) : [],
+    mapIds.length ? query<any>(`SELECT l.map_id, l.action, l.old_value, l.new_value, l.reason, l.created_at, u.full_name by_name
+        FROM trx_style_colour_map_log l LEFT JOIN mst_user u ON u.id = l.user_id WHERE l.company_id = ? AND l.map_id IN (?)`, [cid, mapIds]) : [],
+  ]);
+  for (const f of all) {
+    f.markers = markers.filter((m) => f.cads.some((c) => Number(c.id) === Number(m.cad_req_id)));
+    f.colourMapLog = mapLog.filter((l) => f.colourMaps.some((m) => Number(m.id) === Number(l.map_id)));
+  }
+
+  if (detail) {
+    const actIds = all.flatMap((f) => f.tnaActivities.map((a) => Number(a.id)));
+    const history = actIds.length ? await query<any>(`SELECT h.*, u.full_name by_name FROM trx_tna_activity_history h JOIN mst_user u ON u.id = h.changed_by
+        WHERE h.activity_id IN (?) AND COALESCE(h.source_event,'') NOT LIKE 'ERP\\_%'`, [actIds]) : [];
+    for (const f of all) f.tnaHistory = history.filter((h) => f.tnaActivities.some((a) => Number(a.id) === Number(h.activity_id)));
+  }
+
+  // audit trail: one query for every record of every order
+  const refs = new Map<string, { f: OrderFacts; stage: string; doc: string; link: string | null }[]>();
+  const wanted = new Map<string, Set<number>>();
+  for (const f of all) {
+    for (const [table, rows, stage, label, link] of AUDITED) {
+      for (const r of rows(f)) {
+        const id = Number(r.id);
+        if (!id) continue;
+        const key = `${table}:${id}`;
+        const list = refs.get(key) ?? [];
+        if (!list.some((x) => x.f === f)) list.push({ f, stage, doc: label(r), link: link ? link(r) : null });
+        refs.set(key, list);
+        (wanted.get(table) ?? wanted.set(table, new Set()).get(table)!).add(id);
+      }
+    }
+  }
+  if (!wanted.size) return;
+  const rows = await query<any>(
+    `SELECT a.table_name, a.record_id, a.action, a.changed_at, u.full_name by_name${detail ? ', a.old_values, a.new_values' : ''}
+       FROM log_audit a LEFT JOIN mst_user u ON u.id = a.changed_by
+      WHERE a.company_id = ? AND (${[...wanted.keys()].map(() => '(a.table_name = ? AND a.record_id IN (?))').join(' OR ')})
+      ORDER BY a.changed_at DESC, a.id DESC`,
+    [cid, ...[...wanted].flatMap(([table, set]) => [table, [...set]])]);
+  const lookups = new Map<string, Set<number>>();
+  for (const r of rows) {
+    const old_values = asJson(r.old_values);
+    const new_values = asJson(r.new_values);
+    for (const ref of refs.get(`${r.table_name}:${r.record_id}`) ?? []) {
+      ref.f.changes.push({ ...r, old_values, new_values, stage: ref.stage, doc: ref.doc, link: ref.link });
+    }
+    for (const values of [old_values, new_values]) {
+      if (!values || typeof values !== 'object') continue;
+      for (const [k, v] of Object.entries(values)) if (NAMED[k] && Number(v) > 0) (lookups.get(k) ?? lookups.set(k, new Set()).get(k)!).add(Number(v));
+    }
+  }
+  if (!detail) return;
+  const names = new Map<string, string>();
+  await Promise.all([...lookups].map(async ([field, set]) => {
+    const [table, column] = NAMED[field];
+    const found = await query<any>(`SELECT id, ${column} AS name FROM ${table} WHERE id IN (?) AND company_id = ?`, [[...set], cid]);
+    for (const x of found) names.set(`${field}:${x.id}`, String(x.name));
+  }));
+  for (const f of all) f.names = names;
 }
