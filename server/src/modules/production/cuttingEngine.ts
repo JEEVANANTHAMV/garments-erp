@@ -706,5 +706,10 @@ export async function computeConsumption(tx: Tx | null, cid: number, planId: num
 }
 
 /** KG of a roll held by live lay reservations (doc §9: reserved quantity cannot be allocated twice). */
+/** Lay-row flags for fabric already with cutting: the lay works from a DC made without a lay, and what such DCs still hold. */
+export const FLOOR_LAY_COLS = `EXISTS (SELECT 1 FROM trx_fabric_issue f1 WHERE f1.id = lp.fabric_issue_id AND f1.lay_id IS NULL) AS uses_issued,
+  (SELECT COALESCE(SUM(fir.issue_kg - fir.consumed_kg - fir.returned_kg), 0) FROM trx_fabric_issue_roll fir JOIN trx_fabric_issue f2 ON f2.id = fir.fabric_issue_id
+    WHERE f2.cutting_plan_id = lp.cutting_plan_id AND f2.lay_id IS NULL AND f2.status = 'RECEIVED' AND fir.roll_status <> 'CLOSED') AS floor_kg`;
+
 export const RESERVED_KG_SQL = (rollRef: string, excludeLayParam = '0') => `(SELECT COALESCE(SUM(lra.alloc_kg), 0) FROM trx_lay_roll_alloc lra
    WHERE lra.fabric_roll_id = ${rollRef} AND lra.status = 'RESERVED' AND lra.lay_id <> ${excludeLayParam})`;

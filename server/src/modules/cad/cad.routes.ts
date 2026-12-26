@@ -671,8 +671,8 @@ const saveCadRequirementHandler = ah(async (req, res) => {
           ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
         `, [
           recId,
-          m.marker_ref || `M${i + 1}`,
-          m.marker_name || `${finalReqNo} ${m.marker_ref || '1A'}`,
+          String(m.marker_ref ?? '').trim() || `M${i + 1}`,
+          m.marker_name || `${finalReqNo} ${String(m.marker_ref ?? '').trim() || '1A'}`,
           Number(m.length_mm) || 0,
           Number(m.width_mm) || 0,
           m.fabric_dia_type || 'OPEN',

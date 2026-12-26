@@ -183,7 +183,7 @@ cuttingExecutionRouter.post('/marker-versions/snapshot', requireAny('PRODUCTION.
   if (!cr) throw NotFound('CAD requirement not found');
   if (cr.status === 'OBSOLETE') throw BadRequest(`CAD requirement ${cr.req_no} is OBSOLETE`);
   const cm = await queryOne<any>(
-    `SELECT * FROM trx_cad_marker WHERE cad_req_id = ? AND marker_ref = ? ORDER BY sort_order, id LIMIT 1`,
+    `SELECT * FROM trx_cad_marker WHERE cad_req_id = ? AND TRIM(marker_ref) = ? ORDER BY sort_order, id LIMIT 1`,
     [cr.id, body.marker_ref]);
   if (!cm) throw NotFound(`Marker ${body.marker_ref} not found on CAD ${cr.req_no}`);
 
@@ -194,6 +194,7 @@ cuttingExecutionRouter.post('/marker-versions/snapshot', requireAny('PRODUCTION.
     if (other) throw BadRequest(other);
   }
 
+  cm.marker_ref = String(cm.marker_ref).trim();
   const mj = parseJson<any>(cm.data_json, {});
   const sizes: string[] = Array.isArray(mj.sizes) ? mj.sizes.map((x: any) => String(x?.size_code ?? x?.code ?? x)) : [];
   const ratios: number[] = Array.isArray(mj.ratios) ? mj.ratios.map((x: any) => Number(x) || 0) : [];

@@ -28,7 +28,7 @@ import { nextDocNumber } from '../../core/numbering.js';
 import { s } from '../resources/schemas.js';
 import { resolveSoId, OPEN_ALLOC_SQL, rollTrace } from '../stock/jobStock.routes.js';
 import {
-  KG_EPS, RESERVED_KG_SQL, assertPlanOpen, lockPlan, nextUniqueDocNo, num, parseJson, q, q1,
+  KG_EPS, FLOOR_LAY_COLS, RESERVED_KG_SQL, assertPlanOpen, lockPlan, nextUniqueDocNo, num, parseJson, q, q1,
   refreshFabricRollStatus, round,
 } from './cuttingEngine.js';
 import { allocateRolls, perPly, planLays, type CalcMarker } from './layCalc.js';
@@ -73,7 +73,13 @@ async function kgUomId(tx: Tx): Promise<number> {
 /* ------------------------------------------------------------------ CAD of a job */
 
 export async function findCad(cid: number, ioNos: (string | null | undefined)[], styleId: number | null, cadReqId?: number | null) {
-  if (cadReqId) return queryOne<any>(`SELECT * FROM trx_cad_requirement WHERE id = ? AND company_id = ?`, [cadReqId, cid]);
+  if (cadReqId) {
+    const pinned = await queryOne<any>(`SELECT * FROM trx_cad_requirement WHERE id = ? AND company_id = ?`, [cadReqId, cid]);
+    if (pinned?.status !== 'SUPERSEDED') return pinned;
+    // a cut order made on V01 follows the CAD's approved revision (client 26-Dec-2026)
+    const revised = await queryOne<any>(`SELECT * FROM trx_cad_requirement WHERE company_id = ? AND req_no = ? AND status = 'APPROVED' ORDER BY id DESC LIMIT 1`, [cid, pinned.req_no]);
+    return revised ?? pinned;
+  }
   const ios = ioNos.filter(Boolean) as string[];
   if (!ios.length || !styleId) return null;
   return queryOne<any>(
@@ -98,7 +104,7 @@ export async function cadMarkers(cadId: number): Promise<CadMarkerRow[]> {
     const uom = m.uom === 'MTR' ? 'MTR' : 'KG';
     const lengthM = num(m.lay_length_cm) > 0 ? r3(num(m.lay_length_cm) / 100) : (num(m.length_mm) > 0 ? r3(num(m.length_mm) / 1000) : null);
     return {
-      id: Number(m.id), marker_ref: m.marker_ref, marker_name: m.marker_name ?? null, fabric_type: m.fabric_type ?? null,
+      id: Number(m.id), marker_ref: String(m.marker_ref ?? '').trim(), marker_name: m.marker_name ?? null, fabric_type: m.fabric_type ?? null,
       gsm: m.gsm != null ? num(m.gsm) : null, uom, sizes, ratios, ppm: Math.max(Number(m.no_of_pcs_lay) || 0, sumRatio),
       length_m: lengthM, kg_per_ply: uom === 'KG' && num(m.fabric_wt_per_lay_g) > 0 ? round(num(m.fabric_wt_per_lay_g) / 1000, 5) : null,
       width_in: num(m.table_width_in) > 0 ? num(m.table_width_in) : (num(m.width_mm) > 0 ? round(num(m.width_mm) / 25.4, 2) : null),
@@ -550,6 +556,72 @@ function fabricSummary(rolls: RollElig[]) {
   };
 }
 
+/* ------------------------------------------------------------------ fabric already with cutting (client 26-Dec-2026) */
+
+/**
+ * Cloth sent to cutting on a fabric DC made without a lay is no longer free in the store, but it is this cut order's
+ * fabric. Returns those DC rolls with what is still free on each after the other uncut lays working from them.
+ */
+export async function floorRolls(tx: Tx | null, cid: number, plan: { id: number; fabric_id?: number | null }, excludeLayId = 0) {
+  const rows = await q<any>(tx,
+    `SELECT fir.id, fir.fabric_issue_id, fir.fabric_roll_id, fir.roll_no, fir.lot_no, fir.shade, fir.issue_kg, fir.issue_mtr, fi.issue_no,
+            ROUND(COALESCE(fir.issue_kg,0) - fir.consumed_kg - fir.returned_kg, 4) AS remaining_kg
+       FROM trx_fabric_issue_roll fir
+       JOIN trx_fabric_issue fi ON fi.id = fir.fabric_issue_id
+       JOIN trx_fabric_roll fr ON fr.id = fir.fabric_roll_id
+      WHERE fi.company_id = ? AND fi.cutting_plan_id = ? AND fi.lay_id IS NULL AND fi.status = 'RECEIVED' AND fir.roll_status <> 'CLOSED'
+        AND (? IS NULL OR fr.fabric_id = ?)
+      ORDER BY fir.id`, [cid, plan.id, plan.fabric_id ?? null, plan.fabric_id ?? null]);
+  // lays already working from these rolls hold their spread (else planned) KG until they are cut
+  const lays = await q<any>(tx,
+    `SELECT lp.id, lp.planned_kg, sp.id AS spreading_id FROM trx_lay_plan lp
+       JOIN trx_fabric_issue fi ON fi.id = lp.fabric_issue_id AND fi.lay_id IS NULL
+       LEFT JOIN trx_spreading sp ON sp.lay_id = lp.id
+      WHERE lp.cutting_plan_id = ? AND lp.id <> ? AND lp.status IN ('RECEIVED','SPREADING','READY_FOR_CUTTING')
+      ORDER BY lp.id`, [plan.id, excludeLayId]);
+  const rolls = rows.map((r) => ({ ...r, free_kg: Math.max(0, num(r.remaining_kg)) }));
+  const take = (roll: any, kg: number) => { const x = Math.min(roll.free_kg, kg); roll.free_kg = r3(roll.free_kg - x); return x; };
+  for (const l of lays) {
+    if (l.spreading_id) {
+      for (const s0 of await q<any>(tx, `SELECT fabric_issue_roll_id, COALESCE(actual_kg, planned_kg) AS kg FROM trx_spreading_roll WHERE spreading_id = ?`, [l.spreading_id])) {
+        const roll = rolls.find((x) => Number(x.id) === Number(s0.fabric_issue_roll_id));
+        if (roll) take(roll, num(s0.kg));
+      }
+    } else {
+      let need = num(l.planned_kg);
+      for (const roll of rolls) { if (need <= KG_EPS) break; need -= take(roll, need); }
+    }
+  }
+  return rolls.filter((r) => r.free_kg > KG_EPS);
+}
+
+const floorKg = (rolls: { free_kg: number }[]) => r3(rolls.reduce((a, r) => a + r.free_kg, 0));
+const floorDcs = (rolls: { issue_no: string }[]) => [...new Set(rolls.map((r) => r.issue_no))].join(', ');
+
+/** POST /lay-plans/:id/use-issued-fabric — the lay is cut from fabric cutting already holds: no reservation, no second DC */
+layEngineRouter.post('/lay-plans/:id/use-issued-fabric', PLAN, ah(async (req, res) => {
+  const cid = req.user!.companyId;
+  const r = await transaction(async (tx) => {
+    const { lay, plan, mv } = await layWithPlan(tx, cid, Number(req.params.id), true);
+    if (!RESERVABLE.includes(lay.status)) throw BadRequest(`Lay ${lay.lay_no} is ${lay.status} — issued fabric is picked before the lay has its own DC`);
+    assertPlanOpen(await lockPlan(tx, cid, plan.id), 'use issued fabric');
+    const wrong = await planFabricIssue(cid, plan)
+      ?? (mv?.cad_req_id ? await markerFabricIssue(cid, Number(mv.cad_req_id), mv.marker_no, plan.fabric_id ? Number(plan.fabric_id) : null, plan.fabric_name ?? null) : null);
+    if (wrong) throw BadRequest(wrong);
+    const rolls = await floorRolls(tx, cid, plan, lay.id);
+    const free = floorKg(rolls);
+    const need = num(lay.planned_kg);
+    if (!rolls.length) throw BadRequest(`No fabric of cut order ${plan.plan_no} is free with cutting — receive its fabric DC, or allocate rolls from the store`);
+    if (need > free + KG_EPS) throw BadRequest(`Lay ${lay.lay_no} needs ${r3(need)} KG but only ${free} KG is free with cutting on ${floorDcs(rolls)} — issue more fabric or lay fewer plies`);
+    await txExecute(tx, `UPDATE trx_lay_roll_alloc SET status = 'RELEASED', released_by = ?, released_at = NOW(), release_reason = 'Uses fabric already with cutting' WHERE lay_id = ? AND status = 'RESERVED'`, [req.user!.id, lay.id]);
+    await txExecute(tx, `UPDATE trx_lay_plan SET status = 'RECEIVED', fabric_issue_id = ?, issued_at = NOW(), received_by = ?, received_at = NOW(), updated_by = ?, updated_at = NOW() WHERE id = ?`,
+      [rolls[0].fabric_issue_id, req.user!.id, req.user!.id, lay.id]);
+    return { lay_id: lay.id, lay_no: lay.lay_no, from: lay.status, status: 'RECEIVED', dc: floorDcs(rolls), need_kg: r3(need), free_kg: free };
+  });
+  await audit(req, 'trx_lay_plan', r.lay_id, 'UPDATE', { status: r.from }, { status: r.status, issued_fabric: r.dc, need_kg: r.need_kg });
+  res.json({ data: r });
+}));
+
 /* ------------------------------------------------------------------ lay workbench (audio 1 + 3) */
 
 async function planMarkers(cid: number, plan: any) {
@@ -603,7 +675,7 @@ async function planMarkers(cid: number, plan: any) {
 }
 
 const LAY_LIST_SQL = `SELECT lp.*, mv.marker_no, mv.version AS marker_version, mv.pieces_per_marker, mv.status AS marker_status, mv.length_m AS marker_len_m,
-       fi.issue_no, fi.status AS dc_status,
+       fi.issue_no, fi.status AS dc_status, ${FLOOR_LAY_COLS},
        (SELECT COUNT(*) FROM trx_lay_roll_alloc a WHERE a.lay_id = lp.id AND a.status IN ('RESERVED','ISSUED','CONSUMED')) AS alloc_rolls,
        (SELECT COALESCE(SUM(a.alloc_kg),0) FROM trx_lay_roll_alloc a WHERE a.lay_id = lp.id AND a.status IN ('RESERVED','ISSUED','CONSUMED')) AS alloc_kg,
        (SELECT COALESCE(SUM(a.alloc_m),0) FROM trx_lay_roll_alloc a WHERE a.lay_id = lp.id AND a.status IN ('RESERVED','ISSUED','CONSUMED')) AS alloc_m,
@@ -631,6 +703,7 @@ layEngineRouter.get('/cutting-plans/:id/lay-workbench', VIEW, ah(async (req, res
     `SELECT COALESCE(SUM(fir.issue_kg - fir.consumed_kg - fir.returned_kg),0) kg FROM trx_fabric_issue_roll fir JOIN trx_fabric_issue fi ON fi.id = fir.fabric_issue_id
       WHERE fi.cutting_plan_id = ? AND fir.roll_status <> 'CLOSED'`, [plan.id]);
   const reserved = await queryOne<any>(`SELECT COALESCE(SUM(alloc_kg),0) kg FROM trx_lay_roll_alloc WHERE cutting_plan_id = ? AND status = 'RESERVED'`, [plan.id]);
+  const floor = await floorRolls(null, cid, plan);
   res.json({
     data: {
       plan: { ...plan, buyer_po_no: plan.buyer_po_no || plan.so_buyer_po_no || null },
@@ -639,7 +712,7 @@ layEngineRouter.get('/cutting-plans/:id/lay-workbench', VIEW, ah(async (req, res
         rejection_pct: num(mk.cad.rejection_pct), fabric_allowance_pct: num(mk.cad.fabric_allowance_pct) } : null,
       markers: mk.markers,
       lays: lays.map((l) => ({ ...l, size_output: parseJson(l.size_output, null) })),
-      fabric: { ...fabricSummary(rolls), reserved_kg: r3(num(reserved?.kg)), with_cutting_kg: r3(num(withCutting?.kg)) },
+      fabric: { ...fabricSummary(rolls), reserved_kg: r3(num(reserved?.kg)), with_cutting_kg: r3(num(withCutting?.kg)), floor_free_kg: floorKg(floor), floor_dc: floorDcs(floor) },
       settings, tables,
     },
   });
@@ -702,14 +775,18 @@ layEngineRouter.post('/cutting-plans/:id/generate-lay', PLAN, ah(async (req, res
     // running balance per lay: garment pending and fabric available (audio 1: "how much each lay takes, the balance")
     const rolls = await eligibleRolls(tx, cid, full, { mv: ordered[0] });
     const fab = fabricSummary(rolls);
-    let pcsLeft = reqm.totals.pending; let kgLeft = fab.eligible_kg; let mLeft = fab.eligible_m;
+    const floor = await floorRolls(tx, cid, full);
+    const onFloor = floorKg(floor);
+    const haveKg = r3(fab.eligible_kg + onFloor);
+    let pcsLeft = reqm.totals.pending; let kgLeft = haveKg; let mLeft = fab.eligible_m;
     const lays = calc.lays.map((l) => {
       pcsLeft -= l.output_pcs; if (l.kg != null) kgLeft -= l.kg; if (mLeft != null && l.length_m != null) mLeft -= l.length_m;
       return { ...l, balance_pcs: r3(pcsLeft), fabric_balance_kg: r3(kgLeft), fabric_balance_m: mLeft != null ? r3(mLeft) : null };
     });
-    if (calc.totals.fabric_kg != null && calc.totals.fabric_kg > fab.eligible_kg + KG_EPS) {
-      warnings.push(`Lays need ${calc.totals.fabric_kg} KG but only ${fab.eligible_kg} KG of eligible rolls are free for this cut order`);
+    if (calc.totals.fabric_kg != null && calc.totals.fabric_kg > haveKg + KG_EPS) {
+      warnings.push(`Lays need ${calc.totals.fabric_kg} KG but only ${fab.eligible_kg} KG of eligible rolls are free in store${onFloor > 0 ? ` and ${onFloor} KG with cutting` : ''}`);
     }
+    if (onFloor > 0) warnings.push(`${onFloor} KG is already with cutting on ${floorDcs(floor)} — on the saved lay press "Use issued fabric"`);
     return { plan: full, table, maxPly, minPly, reqm, calc: { ...calc, lays, warnings: [...warnings, ...calc.warnings] }, fabric: fab, mvs: ordered };
   };
 
@@ -769,6 +846,8 @@ layEngineRouter.get('/cutting-plans/:id/eligible-rolls', VIEW, ah(async (req, re
     await planFabricIssue(cid, plan),
     mv?.cad_req_id ? await markerFabricIssue(cid, Number(mv.cad_req_id), mv.marker_no, plan.fabric_id ? Number(plan.fabric_id) : null, plan.fabric_name ?? null) : null,
   ].filter(Boolean);
+  const floor = await floorRolls(null, cid, plan, layId ?? 0);
+  if (floor.length) problems.push(`${floorKg(floor)} KG of this cut order's fabric is already with cutting on ${floorDcs(floor)} — close this window and press "Use issued fabric" on the lay`);
   const elsewhere = plan.so_id && plan.fabric_id && plan.color_name ? (await query<any>(
     `SELECT fr.roll_no, fb.fabric_name, fr.color_name, ROUND(COALESCE(fr.weight_kg,0) - fr.issued_kg, 3) AS balance_kg
        FROM trx_fabric_roll fr LEFT JOIN mst_fabric fb ON fb.id = fr.fabric_id
@@ -1044,9 +1123,23 @@ layEngineRouter.post('/spreading', EXEC, ah(async (req, res) => {
     const lay = await txQueryOne<any>(tx, `SELECT * FROM trx_lay_plan WHERE id = ? AND company_id = ? FOR UPDATE`, [body.lay_id, cid]);
     if (!lay) throw NotFound('Lay not found');
     if (lay.status !== 'RECEIVED') throw BadRequest(`Lay ${lay.lay_no} is ${lay.status} — cutting must receive the issued fabric before spreading (doc §14)`);
-    const dcRolls = await txQuery<any>(tx,
+    let dcRolls = await txQuery<any>(tx,
       `SELECT fir.*, ROUND(COALESCE(fir.issue_kg,0) - fir.consumed_kg - fir.returned_kg, 4) AS remaining_kg FROM trx_fabric_issue_roll fir
         WHERE fir.fabric_issue_id = ? ORDER BY fir.id`, [lay.fabric_issue_id]);
+    const dc = await txQueryOne<any>(tx, `SELECT lay_id FROM trx_fabric_issue WHERE id = ?`, [lay.fabric_issue_id]);
+    if (dc && !dc.lay_id) {
+      await lockPlan(tx, cid, lay.cutting_plan_id);
+      const plan = await loadPlan(tx, cid, Number(lay.cutting_plan_id));
+      let need = num(lay.planned_kg);
+      dcRolls = [];
+      for (const x of await floorRolls(tx, cid, plan, lay.id)) {
+        const kg = need > KG_EPS ? Math.min(x.free_kg, need) : (num(lay.planned_kg) > 0 ? 0 : x.free_kg);
+        if (kg <= KG_EPS) continue;
+        need -= kg;
+        dcRolls.push({ ...x, issue_mtr: num(x.issue_kg) > 0 && x.issue_mtr != null ? r3(num(x.issue_mtr) * kg / num(x.issue_kg)) : null, remaining_kg: r3(kg) });
+      }
+      if (!dcRolls.length) throw BadRequest(`Lay ${lay.lay_no}: no issued fabric is left with cutting — issue more fabric to the cut order`);
+    }
     const no = await nextDocNumber(tx, cid, 'SPREADING');
     const start = body.start_time ? body.start_time.replace('T', ' ').slice(0, 19) : null;
     const ins = await txExecute(tx,
@@ -1171,10 +1264,12 @@ layEngineRouter.get('/lay-plans/:id/execution-prefill', VIEW, ah(async (req, res
   const dcRolls = lay.fabric_issue_id ? await query<any>(
     `SELECT fir.id AS fabric_issue_roll_id, fir.fabric_roll_id, fir.roll_no, fir.lot_no, fir.roll_status, fir.issue_kg, fir.issue_mtr,
             ROUND(COALESCE(fir.issue_kg,0) - fir.consumed_kg - fir.returned_kg, 4) AS remaining_kg, fi.issue_no
-       FROM trx_fabric_issue_roll fir JOIN trx_fabric_issue fi ON fi.id = fir.fabric_issue_id WHERE fir.fabric_issue_id = ? ORDER BY fir.id`, [lay.fabric_issue_id]) : [];
+       FROM trx_fabric_issue_roll fir JOIN trx_fabric_issue fi ON fi.id = fir.fabric_issue_id
+      WHERE fir.fabric_issue_id = ? OR fir.id IN (SELECT sr.fabric_issue_roll_id FROM trx_spreading_roll sr WHERE sr.spreading_id = ?) ORDER BY fir.id`, [lay.fabric_issue_id, sp?.id ?? 0]) : [];
+  const floorLay = lay.fabric_issue_id ? !(await queryOne<any>(`SELECT lay_id FROM trx_fabric_issue WHERE id = ?`, [lay.fabric_issue_id]))?.lay_id : false;
   const ply = num(lay.actual_ply) || num(sp?.ply_count) || num(lay.ply_count);
   let endKg = 0; let spliceKg = 0;
-  const rolls = dcRolls.map((d) => {
+  const rolls = dcRolls.filter((d) => !floorLay || spRolls.some((x) => Number(x.fabric_issue_roll_id) === Number(d.fabric_issue_roll_id))).map((d) => {
     const s0 = spRolls.find((x) => Number(x.fabric_issue_roll_id) === Number(d.fabric_issue_roll_id));
     const used = s0 ? num(s0.actual_kg) : null;
     const kgPerM = num(d.issue_mtr) > 0 ? num(d.issue_kg) / num(d.issue_mtr) : (s0 && num(s0.actual_m) > 0 ? num(s0.actual_kg) / num(s0.actual_m) : null);

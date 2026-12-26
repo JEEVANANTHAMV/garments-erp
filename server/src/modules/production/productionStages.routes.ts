@@ -7,7 +7,7 @@ import { requirePermission } from '../../middleware/auth.js';
 import { audit } from '../../core/audit.js';
 import { nextDocNumber } from '../../core/numbering.js';
 import { s } from '../resources/schemas.js';
-import {
+import { FLOOR_LAY_COLS,
   KG_EPS, RESERVED_KG_SQL, assertPlanOpen, generateBundlesLegacy, lockPlan, nextUniqueDocNo, num, parseJson, refreshDcRollStatus,
   refreshFabricRollStatus, round,
 } from './cuttingEngine.js';
@@ -338,7 +338,7 @@ const LAY_SELECT = `SELECT lp.*,
             mv.marker_no, mv.version AS marker_version, mv.pieces_per_marker, mv.marker_kg_per_ply,
             mv.cad_kg_per_pc, mv.is_locked AS marker_locked,
             CASE WHEN lp.actual_cut_qty > 0 THEN ROUND(lp.actual_kg / lp.actual_cut_qty, 5) END AS actual_kg_per_pc,
-            'KG' AS kg_uom, 'PCS' AS pcs_uom
+            'KG' AS kg_uom, 'PCS' AS pcs_uom, ${FLOOR_LAY_COLS}
        FROM trx_lay_plan lp
        LEFT JOIN trx_cutting_plan cp ON cp.id = lp.cutting_plan_id
        LEFT JOIN mst_style st ON st.id = lp.style_id

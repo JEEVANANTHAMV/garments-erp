@@ -213,6 +213,11 @@ export function LayPlannerTab({ initialPlanId, onExecute, onChanged, reloadSigna
               <MetricTile label="Eligible fabric" value={fmtNumber(wb.fabric.eligible_kg, 3)} uom="KG" sub={`${wb.fabric.eligible_rolls} roll(s)${wb.fabric.eligible_m != null ? ` · ${fmtNumber(wb.fabric.eligible_m, 1)} m` : ''}`} tone="emerald" />
               <MetricTile label="Reserved / with cutting" value={`${fmtNumber(wb.fabric.reserved_kg, 1)} / ${fmtNumber(wb.fabric.with_cutting_kg, 1)}`} uom="KG" />
             </div>
+            {n(wb.fabric.floor_free_kg) > 0 && (
+              <p className="mx-4 mb-3 rounded bg-amber-50 px-3 py-2 text-xs text-amber-800" id="lp-floor-note">
+                <b>{fmtNumber(wb.fabric.floor_free_kg, 3)} KG</b> of this fabric is already with cutting on <b>{wb.fabric.floor_dc}</b>. Generate and save the lay, then press <b>Use issued fabric</b> on it — no roll allocation or new DC is needed.
+              </p>
+            )}
             <div className="overflow-x-auto px-4">
               <table className="w-full text-xs">
                 <thead className="border-b text-ink-secondary"><tr><th className="p-1.5 text-left">Size</th>{req.sizes.map((x: any) => <th key={x.size_id} className="p-1.5 text-right">{x.size_code}</th>)}</tr></thead>
@@ -360,7 +365,8 @@ export function LayActions({ lay, onExecute, onDone }: { lay: any; onExecute: (l
   const id = lay.lay_no;
   return (
     <div className="flex flex-wrap justify-end gap-1">
-      {['GENERATED', 'ROLL_RESERVED', 'PLAN_APPROVED'].includes(s) && <Button size="sm" variant={s === 'GENERATED' ? 'primary' : 'outline'} id={`${id}-allocate`} onClick={() => setModal('alloc')}>{s === 'GENERATED' ? 'Allocate rolls' : 'Re-allocate'}</Button>}
+      {['GENERATED', 'ROLL_RESERVED', 'PLAN_APPROVED'].includes(s) && n(lay.floor_kg) > 0 && <Button size="sm" id={`${id}-use-issued`} loading={busy} onClick={() => post(`/lay-plans/${lay.id}/use-issued-fabric`, {}, `Lay ${lay.lay_no}: using the fabric already with cutting — start spreading`)}>Use issued fabric</Button>}
+      {['GENERATED', 'ROLL_RESERVED', 'PLAN_APPROVED'].includes(s) && <Button size="sm" variant={s === 'GENERATED' && !(n(lay.floor_kg) > 0) ? 'primary' : 'outline'} id={`${id}-allocate`} onClick={() => setModal('alloc')}>{s === 'GENERATED' ? 'Allocate rolls' : 'Re-allocate'}</Button>}
       {s === 'ROLL_RESERVED' && supervise && <Button size="sm" id={`${id}-approve-plan`} loading={busy} onClick={() => post(`/lay-plans/${lay.id}/approve`, {}, `Lay ${lay.lay_no} plan approved`)}>Approve plan</Button>}
       {s === 'PLAN_APPROVED' && <Button size="sm" id={`${id}-issue`} onClick={() => setModal('issue')}>Issue fabric</Button>}
       {s === 'ISSUED' && <Button size="sm" id={`${id}-receive`} loading={busy} onClick={() => post(`/lay-plans/${lay.id}/receive`, {}, `Lay ${lay.lay_no}: fabric received at cutting`)}>Receive</Button>}
@@ -371,7 +377,7 @@ export function LayActions({ lay, onExecute, onDone }: { lay: any; onExecute: (l
       {['ROLL_RESERVED', 'PLAN_APPROVED'].includes(s) && <Button size="sm" variant="ghost" id={`${id}-release`} onClick={() => setModal('release')}>Release</Button>}
       {s !== 'CANCELLED' && <Button size="sm" variant="ghost" id={`${id}-sheet`} onClick={() => setModal('sheet')}>Lay sheet</Button>}
       <Button size="sm" variant="ghost" id={`${id}-trace`} onClick={() => setModal('trace')}>Trace</Button>
-      {['GENERATED', 'ROLL_RESERVED', 'PLAN_APPROVED'].includes(s) && <Button size="sm" variant="ghost" id={`${id}-cancel`} onClick={() => setModal('cancel')}>Cancel</Button>}
+      {(['GENERATED', 'ROLL_RESERVED', 'PLAN_APPROVED'].includes(s) || (s === 'RECEIVED' && n(lay.uses_issued) > 0)) && <Button size="sm" variant="ghost" id={`${id}-cancel`} onClick={() => setModal('cancel')}>Cancel</Button>}
       {modal === 'alloc' && <RollAllocationModal lay={lay} onClose={() => setModal(null)} onSaved={() => { setModal(null); onDone(); }} />}
       {modal === 'issue' && <IssueModal lay={lay} onClose={() => setModal(null)} onSaved={() => { setModal(null); onDone(); }} />}
       {modal === 'spread' && <FlowSpreadingModal lay={lay} onClose={() => setModal(null)} onSaved={() => { setModal(null); onDone(); }} />}
