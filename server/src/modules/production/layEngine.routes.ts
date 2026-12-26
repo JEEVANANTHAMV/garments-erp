@@ -611,7 +611,11 @@ layEngineRouter.post('/lay-plans/:id/use-issued-fabric', PLAN, ah(async (req, re
     const rolls = await floorRolls(tx, cid, plan, lay.id);
     const free = floorKg(rolls);
     const need = num(lay.planned_kg);
-    if (!rolls.length) throw BadRequest(`No fabric of cut order ${plan.plan_no} is free with cutting — receive its fabric DC, or allocate rolls from the store`);
+    if (!rolls.length) {
+      const waiting = await txQueryOne<any>(tx, `SELECT issue_no FROM trx_fabric_issue WHERE company_id = ? AND cutting_plan_id = ? AND lay_id IS NULL AND status IN ('ISSUED','CONFIRMED') ORDER BY id LIMIT 1`, [cid, plan.id]);
+      throw BadRequest(waiting ? `Cutting has not received fabric DC ${waiting.issue_no} yet — receive it first, then use it on the lay`
+        : `No fabric of cut order ${plan.plan_no} is free with cutting — allocate rolls from the store`);
+    }
     if (need > free + KG_EPS) throw BadRequest(`Lay ${lay.lay_no} needs ${r3(need)} KG but only ${free} KG is free with cutting on ${floorDcs(rolls)} — issue more fabric or lay fewer plies`);
     await txExecute(tx, `UPDATE trx_lay_roll_alloc SET status = 'RELEASED', released_by = ?, released_at = NOW(), release_reason = 'Uses fabric already with cutting' WHERE lay_id = ? AND status = 'RESERVED'`, [req.user!.id, lay.id]);
     await txExecute(tx, `UPDATE trx_lay_plan SET status = 'RECEIVED', fabric_issue_id = ?, issued_at = NOW(), received_by = ?, received_at = NOW(), updated_by = ?, updated_at = NOW() WHERE id = ?`,
